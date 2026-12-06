@@ -5,6 +5,7 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.hardware.usb.UsbDevice;
+import android.media.MediaScannerConnection;
 import android.hardware.usb.UsbManager;
 import android.os.Build;
 
@@ -63,6 +64,15 @@ public class Rcn1cPlugin extends GodotPlugin implements Rcn1cUsbReader.Listener 
         }
         reader = new Rcn1cUsbReader(manager, this);
         return reader.start(device) ? "started" : "error";
+    }
+
+    /** Avisa a la galería de Android que hay una foto nueva. */
+    @UsedByGodot
+    public void scanFile(String path) {
+        Activity activity = getActivity();
+        if (activity != null) {
+            MediaScannerConnection.scanFile(activity, new String[]{path}, new String[]{"image/jpeg"}, null);
+        }
     }
 
     @UsedByGodot

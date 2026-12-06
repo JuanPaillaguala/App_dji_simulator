@@ -3,6 +3,8 @@ extends CanvasLayer
 
 var input_src: Node
 var updater: Node
+var drone: Node
+var _wind_buttons: Array[Button] = []
 
 var _source_buttons := {}
 var _rc_status: Label
@@ -81,6 +83,24 @@ func _ready() -> void:
 
 	box.add_child(HSeparator.new())
 
+	# Viento
+	_label("Viento", 30, box)
+	_label("Con viento fuerte el dron se desvía, sobre todo en modo Cine. El Mini 4K aguanta hasta unos 10,7 m/s.", 20, box, true)
+	var wind_row := HBoxContainer.new()
+	wind_row.add_theme_constant_override("separation", 12)
+	box.add_child(wind_row)
+	var wind_group := ButtonGroup.new()
+	var names := ["Sin viento", "Suave (3 m/s)", "Moderado (7 m/s)", "Fuerte (11 m/s)"]
+	for i in names.size():
+		var wb := _button(str(names[i]), wind_row)
+		wb.toggle_mode = true
+		wb.button_group = wind_group
+		var level := i
+		wb.pressed.connect(func() -> void: drone.call("set_wind_level", level))
+		_wind_buttons.append(wb)
+
+	box.add_child(HSeparator.new())
+
 	# Actualizaciones
 	_label("Actualizaciones", 30, box)
 	_label("Versión instalada: " + str(updater.call("current_version")), 22, box)
@@ -129,6 +149,9 @@ func open() -> void:
 	for axis: String in _invert_boxes.keys():
 		(_invert_boxes[axis] as CheckBox).set_pressed_no_signal(bool(inv[axis]))
 	_update_status.text = str(updater.get("status"))
+	var lvl := int(drone.get("wind_level"))
+	if lvl >= 0 and lvl < _wind_buttons.size():
+		_wind_buttons[lvl].button_pressed = true
 	visible = true
 	get_tree().paused = true
 

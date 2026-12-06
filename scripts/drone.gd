@@ -4,6 +4,7 @@ extends CharacterBody3D
 
 signal crashed
 signal motors_changed(on: bool)
+signal warning(text: String)
 
 # Valores por modo. Subida/bajada/velocidad máxima y 40° de inclinación en Sport salen de la
 # ficha oficial del Mini 4K; los de Cine y Normal son los del manual del Mini 2 (misma estructura).
@@ -26,11 +27,35 @@ const MAX_ALTITUDE := 120.0
 const TAKEOFF_HEIGHT := 1.2
 const CRASH_SPEED := 2.5
 
+# Batería: ~31 min en vuelo estacionario (ficha del Mini 4K); gasta más al ir rápido o subir.
+const FLIGHT_TIME_S := 31.0 * 60.0
+const LOW_BATTERY := 20.0
+const CRITICAL_BATTERY := 8.0
+# Viento: niveles del menú (m/s). El Mini 4K resiste hasta 10,7 m/s.
+const WIND_SPEEDS: Array[float] = [0.0, 3.0, 7.0, 11.0]
+const WIND_NAMES: Array[String] = ["Sin viento", "Suave", "Moderado", "Fuerte"]
+const STRONG_WIND := 8.0
+# Regreso al punto de despegue
+const RTH_ALTITUDE := 30.0
+const GPS_READY := 10
+
 var input_src: Node
 var mode := "Normal"
 var flying := false
-## "" (manual), "takeoff" o "land".
+## "" (manual), "takeoff", "land" o "rth" (regreso al punto de despegue).
 var auto_action := ""
+var battery := 100.0
+var gps_sats := 0.0
+var wind_level := 0
+var wind := Vector3.ZERO
+var at_max_altitude := false
+var _home := Vector3.ZERO
+var _rth_alt := RTH_ALTITUDE
+var _warned_low := false
+var _warned_critical := false
+var _warned_wind := false
+var _wind_noise := FastNoiseLite.new()
+var _wind_angle := 0.7
 var heading := 0.0
 var gimbal_pitch := -10.0
 
@@ -139,8 +164,44 @@ func next_mode() -> String:
 	return mode
 
 
+func gps_ready() -> bool:
+	return gps_sats >= GPS_READY
+
+
+## Segundos de vuelo que quedan al ritmo de gasto en estacionario.
+func time_left() -> float:
+	return battery / 100.0 * FLIGHT_TIME_S
+
+
+func wind_speed() -> float:
+	return Vector2(wind.x, wind.z).length()
+
+
+func set_wind_level(level: int) -> void:
+	wind_level = clampi(level, 0, WIND_SPEEDS.size() - 1)
+	_warned_wind = false
+
+
+func start_rth() -> void:
+	if not flying:
+		return
+	if auto_action == "rth":
+		auto_action = ""
+		warning.emit("Regreso cancelado")
+		return
+	auto_action = "rth"
+	_rth_alt = maxf(RTH_ALTITUDE, global_position.y - _home.y)
+	warning.emit("Regresando al punto de despegue")
+
+
 func takeoff_or_land() -> void:
 	if not flying:
+		if not gps_ready():
+			warning.emit("Esperando señal GPS…")
+			return
+		if battery <= CRITICAL_BATTERY:
+			warning.emit("Batería demasiado baja para despegar")
+			return
 		flying = true
 		auto_action = "takeoff"
 		_takeoff_y = global_position.y
@@ -157,7 +218,14 @@ func reset_to(pos: Vector3, yaw: float) -> void:
 	velocity = Vector3.ZERO
 	global_position = pos
 	heading = yaw
+	_home = pos
 	_home_y = pos.y
+	battery = 100.0
+	gps_sats = 0.0
+	_warned_low = false
+	_warned_critical = false
+	_warned_wind = false
+	at_max_altitude = false
 	_yaw_rate = 0.0
 	tilt_acc = Vector3.ZERO
 	rotation = Vector3(0, yaw, 0)
@@ -179,6 +247,10 @@ func _physics_process(delta: float) -> void:
 	for r in _rotors:
 		r.rotate_y(_rotor_speed * delta)
 
+	_time += delta
+	gps_sats = minf(18.0, gps_sats + 2.5 * delta)
+	_update_wind(delta)
+
 	if not flying:
 		velocity = Vector3.ZERO
 		return
@@ -197,11 +269,21 @@ func _physics_process(delta: float) -> void:
 			r = 0.0
 			y = 0.0
 	elif auto_action == "land":
-		if absf(t) > 0.5 or absf(p) > 0.5 or absf(r) > 0.5:
+		if battery > CRITICAL_BATTERY and (absf(t) > 0.5 or absf(p) > 0.5 or absf(r) > 0.5):
 			auto_action = ""  # el piloto toma el control y cancela el aterrizaje
 		else:
 			t = -0.4
 			p = 0.0
+			r = 0.0
+	elif auto_action == "rth":
+		if absf(t) > 0.6 or absf(p) > 0.6 or absf(r) > 0.6 or absf(y) > 0.6:
+			auto_action = ""
+			warning.emit("Regreso cancelado por el piloto")
+		else:
+			var cmd := _rth_command()
+			t = cmd.x
+			y = cmd.y
+			p = cmd.z
 			r = 0.0
 
 	# Curva de palanca (expo): movimientos finos cerca del centro
@@ -225,7 +307,8 @@ func _physics_process(delta: float) -> void:
 		stick = stick.normalized()
 	var target_h: Vector3 = (fwd * stick.y + right * stick.x) * max_h
 	var hv := Vector3(velocity.x, 0.0, velocity.z)
-	var a_cmd: Vector3 = (target_h - hv) * float(VEL_GAIN[mode]) + hv * DRAG
+	var air := hv - wind  # el aire frena respecto al viento, no al suelo
+	var a_cmd: Vector3 = (target_h - hv) * float(VEL_GAIN[mode]) + air * DRAG
 	var max_a: float = G * tan(deg_to_rad(MAX_TILT[mode]))
 	if a_cmd.length() > max_a:
 		a_cmd = a_cmd.normalized() * max_a
@@ -234,12 +317,16 @@ func _physics_process(delta: float) -> void:
 	if diff.length() > max_step:
 		diff = diff.normalized() * max_step
 	tilt_acc += diff
-	hv += (tilt_acc - hv * DRAG) * delta
+	hv += (tilt_acc - air * DRAG) * delta
 
 	# Vertical
 	var target_v: float = t * (float(MAX_UP[mode]) if t > 0.0 else float(MAX_DOWN[mode]))
-	if global_position.y - _home_y >= MAX_ALTITUDE and target_v > 0.0:
+	var reached := global_position.y - _home_y >= MAX_ALTITUDE
+	if reached and target_v > 0.0:
 		target_v = 0.0
+	if reached and not at_max_altitude:
+		warning.emit("Altura máxima alcanzada (120 m)")
+	at_max_altitude = reached
 	var vy := move_toward(velocity.y, target_v, float(VERT_ACCEL[mode]) * delta)
 
 	var pre_speed := Vector3(hv.x, vy, hv.z).length()
@@ -258,8 +345,8 @@ func _physics_process(delta: float) -> void:
 	var a_right := tilt_acc.dot(right)
 	body.rotation.x = -atan(a_fwd / G)
 	body.rotation.z = -atan(a_right / G)
+	_drain_battery(delta, Vector2(hv.x, hv.z).length(), vy)
 	# Pequeño balanceo de vuelo estacionario
-	_time += delta
 	body.position = Vector3(sin(_time * 1.7) * 0.004, sin(_time * 2.3) * 0.005, cos(_time * 1.3) * 0.004)
 
 	# Apagar motores al quedarse en el suelo con la palanca abajo
@@ -275,6 +362,55 @@ func _physics_process(delta: float) -> void:
 			motors_changed.emit(false)
 	else:
 		_down_timer = 0.0
+
+
+func _update_wind(delta: float) -> void:
+	var speed: float = WIND_SPEEDS[wind_level]
+	if speed <= 0.0:
+		wind = Vector3.ZERO
+		return
+	# Dirección que cambia despacio y ráfagas de ±35 %
+	_wind_angle += _wind_noise.get_noise_1d(_time * 3.0) * 0.15 * delta
+	var gust := 1.0 + 0.35 * _wind_noise.get_noise_1d(_time * 40.0 + 100.0)
+	wind = Vector3(cos(_wind_angle), 0.0, sin(_wind_angle)) * speed * gust
+	if flying and wind_speed() > STRONG_WIND and not _warned_wind:
+		_warned_wind = true
+		warning.emit("Viento fuerte: vuela con cuidado")
+
+
+func _drain_battery(delta: float, h_speed: float, v_speed: float) -> void:
+	var factor := 1.0 + 0.5 * h_speed / 16.0 + 0.3 * maxf(0.0, v_speed) / 5.0 + 0.2 * wind_speed() / 11.0
+	battery = maxf(0.0, battery - 100.0 / FLIGHT_TIME_S * factor * delta)
+	if battery <= LOW_BATTERY and not _warned_low:
+		_warned_low = true
+		warning.emit("Batería baja (%d %%): regresa pronto" % int(battery))
+	if battery <= CRITICAL_BATTERY and not _warned_critical:
+		_warned_critical = true
+		auto_action = "land"
+		warning.emit("Batería crítica: aterrizaje forzado")
+	if battery <= 0.0:
+		_crash()
+
+
+## Devuelve (gas, giro, avance) para volver solo al punto de despegue.
+func _rth_command() -> Vector3:
+	var gp := global_position
+	var to_home := Vector3(_home.x - gp.x, 0.0, _home.z - gp.z)
+	var dist := to_home.length()
+	var alt := gp.y - _home.y
+	if dist < 1.0:
+		auto_action = "land"
+		warning.emit("Sobre el punto de despegue: aterrizando")
+		return Vector3.ZERO
+	var target_alt := _rth_alt if dist > 15.0 else alt
+	var t := clampf((target_alt - alt) * 0.5, -1.0, 1.0)
+	var want := atan2(-to_home.x, -to_home.z)
+	var diff := wrapf(want - heading, -PI, PI)
+	var y := clampf(-diff * 1.5, -1.0, 1.0)
+	var p := 0.0
+	if absf(diff) < 0.4 and alt > target_alt - 3.0:
+		p = clampf(dist / 25.0, 0.12, 1.0)
+	return Vector3(t, y, p)
 
 
 func _crash() -> void:

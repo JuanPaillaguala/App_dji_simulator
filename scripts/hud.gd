@@ -1,35 +1,56 @@
 extends CanvasLayer
 ## Pantalla de vuelo (diseño propio): barra superior de estado, botones a los lados,
-## brújula con el punto de despegue y datos de vuelo abajo, palancas táctiles en las esquinas.
+## indicador de actitud / minimapa y datos de vuelo abajo, palancas táctiles en las esquinas.
 
 signal takeoff_pressed
+signal rth_pressed
 signal camera_pressed
 signal mode_pressed
 signal reset_pressed
 signal menu_pressed
+signal photo_pressed
+signal replay_pressed
+signal gimbal_drag(degrees: float)
 
 const TouchStick := preload("res://scripts/touch_stick.gd")
 const Compass := preload("res://scripts/compass.gd")
+const GimbalBar := preload("res://scripts/gimbal_bar.gd")
+const HOLD_TIME := 0.8
 
 var left_stick: Control
 var right_stick: Control
 var input_src: Node
+var compass: Control
 
+var _root: Control
 var _status: Label
 var _controller: Label
-var _gimbal: Label
+var _gimbal_lbl: Label
+var _wind_lbl: Label
+var _gps_lbl: Label
+var _signal_lbl: Label
+var _battery_lbl: Label
 var _telemetry: Label
 var _message: Label
 var _takeoff_btn: Button
+var _rth_btn: Button
 var _mode_btn: Button
 var _camera_btn: Button
-var _compass: Control
+var _replay_btn: Button
+var _gimbal_bar: Control
+var _flash: ColorRect
 var _message_time := 0.0
 var _stick_labels: Array[Label] = []
 var _rc_was_on := false
 var _sticks_shown := true
 var _flying := false
-var _mode := "Normal"
+var _replaying := false
+var _drag_index := -1
+
+# Botones que se mantienen pulsados para confirmar
+var _hold_btn: Button
+var _hold_time := 0.0
+var _hold_texts := {}
 
 
 func _panel_style(alpha := 0.45, radius := 10) -> StyleBoxFlat:
@@ -41,10 +62,12 @@ func _panel_style(alpha := 0.45, radius := 10) -> StyleBoxFlat:
 
 
 func _ready() -> void:
-	var root := Control.new()
-	root.set_anchors_preset(Control.PRESET_FULL_RECT)
-	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	add_child(root)
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	_root = Control.new()
+	_root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_root)
+	var root := _root
 
 	# Barra superior
 	var bar := PanelContainer.new()
@@ -55,24 +78,29 @@ func _ready() -> void:
 	var top := HBoxContainer.new()
 	top.add_theme_constant_override("separation", 22)
 	bar.add_child(top)
-	var menu := _button("≡  Menú", top, Vector2(170, 46))
+	var menu := _button("≡  Menú", top, Vector2(160, 46))
 	menu.pressed.connect(func() -> void: menu_pressed.emit())
-	_status = _label("", 24, top)
+	_status = _label("", 22, top)
 	_status.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_gimbal = _label("", 22, top)
-	_controller = _label("", 22, top)
+	_status.clip_text = true
+	_gimbal_lbl = _label("", 20, top)
+	_wind_lbl = _label("", 20, top)
+	_gps_lbl = _label("", 20, top)
+	_signal_lbl = _label("", 20, top)
+	_battery_lbl = _label("", 22, top)
+	_controller = _label("", 20, top)
 
-	# Columna izquierda: despegar/aterrizar y reiniciar
+	# Columna izquierda: despegar/aterrizar, regresar, reiniciar
 	var left := VBoxContainer.new()
 	left.position = Vector2(20, 90)
 	left.add_theme_constant_override("separation", 12)
 	root.add_child(left)
-	_takeoff_btn = _button("Despegar", left)
-	_takeoff_btn.pressed.connect(func() -> void: takeoff_pressed.emit())
+	_takeoff_btn = _hold_button("Despegar", left, func() -> void: takeoff_pressed.emit())
+	_rth_btn = _hold_button("Regresar ⌂", left, func() -> void: rth_pressed.emit())
 	var reset := _button("Reiniciar", left)
 	reset.pressed.connect(func() -> void: reset_pressed.emit())
 
-	# Columna derecha: vista, modo y cámara (gimbal)
+	# Columna derecha: vista, modo, foto, repetición y cámara (gimbal)
 	var right := VBoxContainer.new()
 	right.set_anchors_preset(Control.PRESET_TOP_RIGHT)
 	right.grow_horizontal = Control.GROW_DIRECTION_BEGIN
@@ -84,8 +112,12 @@ func _ready() -> void:
 	_camera_btn.pressed.connect(func() -> void: camera_pressed.emit())
 	_mode_btn = _button("Modo: Normal", right)
 	_mode_btn.pressed.connect(func() -> void: mode_pressed.emit())
+	var photo := _button("◉  Foto", right)
+	photo.pressed.connect(func() -> void: photo_pressed.emit())
+	_replay_btn = _button("▶  Repetición", right)
+	_replay_btn.pressed.connect(func() -> void: replay_pressed.emit())
 	var gap := Control.new()
-	gap.custom_minimum_size = Vector2(0, 14)
+	gap.custom_minimum_size = Vector2(0, 8)
 	right.add_child(gap)
 	var up := _button("Cámara ▲", right)
 	var down := _button("Cámara ▼", right)
@@ -94,14 +126,23 @@ func _ready() -> void:
 	down.button_down.connect(func() -> void: input_src.set("gimbal_touch", -1.0))
 	down.button_up.connect(func() -> void: input_src.set("gimbal_touch", 0.0))
 
-	# Abajo al centro: brújula y datos de vuelo
-	_compass = Compass.new()
-	_compass.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
-	_compass.offset_left = -90
-	_compass.offset_right = 90
-	_compass.offset_top = -262
-	_compass.offset_bottom = -82
-	root.add_child(_compass)
+	# Indicador del ángulo de la cámara, junto a la columna derecha
+	_gimbal_bar = GimbalBar.new()
+	_gimbal_bar.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	_gimbal_bar.offset_left = -268
+	_gimbal_bar.offset_right = -244
+	_gimbal_bar.offset_top = 96
+	_gimbal_bar.offset_bottom = 420
+	root.add_child(_gimbal_bar)
+
+	# Abajo al centro: indicador de actitud / minimapa y datos de vuelo
+	compass = Compass.new()
+	compass.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	compass.offset_left = -95
+	compass.offset_right = 95
+	compass.offset_top = -272
+	compass.offset_bottom = -82
+	root.add_child(compass)
 
 	var tele := PanelContainer.new()
 	tele.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
@@ -124,11 +165,17 @@ func _ready() -> void:
 	_message.grow_horizontal = Control.GROW_DIRECTION_BOTH
 	_message.offset_top = 110
 	_message.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_message.add_theme_font_size_override("font_size", 40)
+	_message.add_theme_font_size_override("font_size", 38)
 	_message.add_theme_color_override("font_outline_color", Color.BLACK)
 	_message.add_theme_constant_override("outline_size", 10)
 	root.add_child(_message)
-	_update_status()
+
+	# Destello al sacar una foto
+	_flash = ColorRect.new()
+	_flash.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_flash.color = Color(1, 1, 1, 0)
+	_flash.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(_flash)
 
 
 func _label(text: String, font_size: int, parent: Control) -> Label:
@@ -142,13 +189,28 @@ func _label(text: String, font_size: int, parent: Control) -> Label:
 	return l
 
 
-func _button(text: String, parent: Control, min_size := Vector2(210, 66)) -> Button:
+func _button(text: String, parent: Control, min_size := Vector2(210, 62)) -> Button:
 	var b := Button.new()
 	b.text = text
 	b.custom_minimum_size = min_size
 	b.focus_mode = Control.FOCUS_NONE
 	b.add_theme_font_size_override("font_size", 24)
 	parent.add_child(b)
+	return b
+
+
+## Botón que hay que mantener pulsado (como en la app real) para evitar toques sin querer.
+func _hold_button(text: String, parent: Control, action: Callable) -> Button:
+	var b := _button(text, parent)
+	_hold_texts[b] = text
+	b.button_down.connect(func() -> void:
+		_hold_btn = b
+		_hold_time = 0.0)
+	b.button_up.connect(func() -> void:
+		if _hold_btn == b:
+			_hold_btn = null
+			b.text = str(_hold_texts[b]))
+	b.set_meta("action", action)
 	return b
 
 
@@ -185,43 +247,61 @@ func _stick_label(root: Control, left: bool, text: String) -> void:
 	l.offset_bottom = -306
 
 
-func _update_status() -> void:
-	_status.text = ("En vuelo" if _flying else "En el suelo") + "  ·  Modo " + _mode
-
-
-func set_telemetry(mode: String, alt: float, dist: float, h_speed: float, v_speed: float, gimbal: float) -> void:
-	_mode = mode
+func set_telemetry(_mode: String, alt: float, dist: float, h_speed: float, v_speed: float, gimbal: float) -> void:
 	_telemetry.text = "H %.1f m    D %.0f m    VH %.1f m/s    VV %+.1f m/s" % [alt, dist, h_speed, v_speed]
-	_gimbal.text = "Cámara %.0f°" % gimbal
-	_update_status()
+	_gimbal_lbl.text = "Cám. %.0f°" % gimbal
+	_gimbal_bar.call("set_angle", gimbal)
 
 
-## heading en radianes (como el dron); home_offset = vector del dron al punto de despegue.
-func set_nav(heading: float, home_offset: Vector3) -> void:
-	_compass.call("set_nav", heading, home_offset)
+## Estado del vuelo y de los sistemas simulados.
+func set_status(text: String, warn: bool, gps: int, battery: float, time_left: float, wind: float, link: int) -> void:
+	_status.text = text
+	_status.add_theme_color_override("font_color", Color(1, 0.75, 0.3) if warn else Color.WHITE)
+	_gps_lbl.text = "GPS %d" % gps
+	_gps_lbl.add_theme_color_override("font_color", Color.WHITE if gps >= 10 else Color(1, 0.5, 0.4))
+	_wind_lbl.text = "Viento %.0f m/s" % wind
+	_wind_lbl.add_theme_color_override("font_color", Color(1, 0.5, 0.4) if wind > 8.0 else Color.WHITE)
+	_signal_lbl.text = "Señal " + "▮".repeat(link) + "▯".repeat(4 - link)
+	var mins := int(time_left) / 60
+	var secs := int(time_left) % 60
+	_battery_lbl.text = "Batería %d%%  %d:%02d" % [int(battery), mins, secs]
+	var col := Color(0.5, 1, 0.5)
+	if battery <= 20.0:
+		col = Color(1, 0.35, 0.3)
+	elif battery <= 35.0:
+		col = Color(1, 0.8, 0.3)
+	_battery_lbl.add_theme_color_override("font_color", col)
+
+
+func set_nav(heading: float, home_offset: Vector3, pilot_offset: Vector3, pitch: float, roll: float) -> void:
+	compass.call("set_nav", heading, home_offset, pilot_offset, pitch, roll)
 
 
 func set_flying(on: bool) -> void:
 	_flying = on
-	_takeoff_btn.text = "Aterrizar" if on else "Despegar"
-	_update_status()
+	_hold_texts[_takeoff_btn] = "Aterrizar" if on else "Despegar"
+	if _hold_btn != _takeoff_btn:
+		_takeoff_btn.text = str(_hold_texts[_takeoff_btn])
 
 
 func set_mode(mode: String) -> void:
-	_mode = mode
 	_mode_btn.text = "Modo: " + mode
-	_update_status()
 
 
 func set_camera(cam_name: String) -> void:
 	_camera_btn.text = "Vista: " + cam_name
 
 
+func set_replaying(on: bool) -> void:
+	_replaying = on
+	_replay_btn.text = "■  Detener" if on else "▶  Repetición"
+
+
 func set_controller(rc_on: bool, status: String, rate: float, show_sticks: bool) -> void:
 	if rc_on:
 		_controller.text = "RC-N1C ● %d/s" % int(rate)
 	else:
-		_controller.text = "Táctil / mando" if show_sticks else "RC-N1C: " + status
+		_controller.text = "Táctil/mando" if show_sticks else "RC: " + status
 	if rc_on != _rc_was_on:
 		_rc_was_on = rc_on
 		show_message("RC-N1C conectado" if rc_on else "RC-N1C desconectado", 2.0)
@@ -238,8 +318,50 @@ func show_message(text: String, seconds := 2.0) -> void:
 	_message_time = seconds
 
 
+func flash() -> void:
+	_flash.color = Color(1, 1, 1, 0.7)
+
+
+func set_overlay_visible(on: bool) -> void:
+	_root.visible = on
+
+
+func _in_stick(pos: Vector2) -> bool:
+	if not _sticks_shown:
+		return false
+	return left_stick.get_global_rect().has_point(pos) or right_stick.get_global_rect().has_point(pos)
+
+
+## Deslizar el dedo por la zona libre de la pantalla mueve la cámara arriba y abajo.
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventScreenTouch:
+		var t := event as InputEventScreenTouch
+		var w := _root.size.x
+		if t.pressed and _drag_index == -1 and t.position.y > 80.0 \
+				and t.position.x > 270.0 and t.position.x < w - 290.0 and not _in_stick(t.position):
+			_drag_index = t.index
+		elif not t.pressed and t.index == _drag_index:
+			_drag_index = -1
+	elif event is InputEventScreenDrag:
+		var d := event as InputEventScreenDrag
+		if d.index == _drag_index:
+			gimbal_drag.emit(-d.relative.y * 0.25)
+
+
 func _process(delta: float) -> void:
 	if _message_time > 0.0:
 		_message_time -= delta
 		if _message_time <= 0.0:
 			_message.text = ""
+	if _flash.color.a > 0.0:
+		_flash.color.a = maxf(0.0, _flash.color.a - 2.5 * delta)
+	if _hold_btn != null:
+		_hold_time += delta
+		var pct := int(minf(1.0, _hold_time / HOLD_TIME) * 100.0)
+		_hold_btn.text = "Mantén… %d%%" % pct
+		if _hold_time >= HOLD_TIME:
+			var b := _hold_btn
+			_hold_btn = null
+			b.text = str(_hold_texts[b])
+			var action: Callable = b.get_meta("action")
+			action.call()
