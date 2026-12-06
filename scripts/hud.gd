@@ -46,6 +46,10 @@ var _sticks_shown := true
 var _flying := false
 var _replaying := false
 var _drag_index := -1
+# Multitáctil: Android solo manda el primer dedo como "clic" a los botones de Godot.
+# Los demás dedos los repartimos aquí, así se puede pulsar un botón mientras se mueve una palanca.
+var _buttons: Array[Button] = []
+var _touch_buttons := {}
 
 # Botones que se mantienen pulsados para confirmar
 var _hold_btn: Button
@@ -196,6 +200,7 @@ func _button(text: String, parent: Control, min_size := Vector2(210, 62)) -> But
 	b.focus_mode = Control.FOCUS_NONE
 	b.add_theme_font_size_override("font_size", 24)
 	parent.add_child(b)
+	_buttons.append(b)
 	return b
 
 
@@ -330,6 +335,33 @@ func _in_stick(pos: Vector2) -> bool:
 	if not _sticks_shown:
 		return false
 	return left_stick.get_global_rect().has_point(pos) or right_stick.get_global_rect().has_point(pos)
+
+
+func _input(event: InputEvent) -> void:
+	if not (event is InputEventScreenTouch):
+		return
+	var t := event as InputEventScreenTouch
+	if t.index == 0 or not _root.visible or get_tree().paused:
+		return  # el primer dedo ya llega a los botones de forma normal
+	if t.pressed:
+		for b in _buttons:
+			if b.is_visible_in_tree() and not b.disabled and b.get_global_rect().has_point(t.position):
+				_touch_buttons[t.index] = b
+				b.modulate = Color(0.7, 0.85, 1.0)
+				b.button_down.emit()
+				get_viewport().set_input_as_handled()
+				return
+		if compass.is_visible_in_tree() and compass.get_global_rect().has_point(t.position):
+			compass.set("map_mode", not bool(compass.get("map_mode")))
+			compass.queue_redraw()
+			get_viewport().set_input_as_handled()
+	elif _touch_buttons.has(t.index):
+		var b: Button = _touch_buttons[t.index]
+		_touch_buttons.erase(t.index)
+		b.modulate = Color.WHITE
+		b.button_up.emit()
+		b.pressed.emit()
+		get_viewport().set_input_as_handled()
 
 
 ## Deslizar el dedo por la zona libre de la pantalla mueve la cámara arriba y abajo.
