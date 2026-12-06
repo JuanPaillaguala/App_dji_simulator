@@ -5,14 +5,23 @@ extends CharacterBody3D
 signal crashed
 signal motors_changed(on: bool)
 
-# Velocidades por modo (aprox. ficha del Mini 4K, ajustables).
+# Valores por modo. Subida/bajada/velocidad máxima y 40° de inclinación en Sport salen de la
+# ficha oficial del Mini 4K; los de Cine y Normal son los del manual del Mini 2 (misma estructura).
+# Lo demás (resistencia del aire, rapidez de reacción) está ajustado a mano para que se sienta igual.
 const MODE_ORDER: Array[String] = ["Cine", "Normal", "Sport"]
-const MAX_H := {"Cine": 4.0, "Normal": 10.0, "Sport": 16.0}  # m/s horizontal
-const MAX_UP := {"Cine": 2.0, "Normal": 4.0, "Sport": 5.0}  # m/s subida
+const MAX_H := {"Cine": 6.0, "Normal": 10.0, "Sport": 16.0}  # m/s horizontal
+const MAX_UP := {"Cine": 2.0, "Normal": 3.0, "Sport": 5.0}  # m/s subida
 const MAX_DOWN := {"Cine": 1.5, "Normal": 3.0, "Sport": 3.5}  # m/s bajada
-const YAW_RATE := {"Cine": 40.0, "Normal": 90.0, "Sport": 150.0}  # grados/s
-const ACCEL := {"Cine": 2.5, "Normal": 5.0, "Sport": 8.0}  # m/s²
-const TILT := {"Cine": 10.0, "Normal": 20.0, "Sport": 30.0}  # grados de inclinación visual
+const YAW_RATE := {"Cine": 30.0, "Normal": 60.0, "Sport": 130.0}  # grados/s
+const YAW_ACCEL := {"Cine": 60.0, "Normal": 200.0, "Sport": 500.0}  # grados/s²
+const MAX_TILT := {"Cine": 15.0, "Normal": 25.0, "Sport": 40.0}  # grados
+const TILT_RATE := {"Cine": 35.0, "Normal": 110.0, "Sport": 220.0}  # grados/s que puede cambiar la inclinación
+const VEL_GAIN := {"Cine": 1.0, "Normal": 2.0, "Sport": 2.4}  # qué tan fuerte corrige la velocidad
+const VERT_ACCEL := {"Cine": 1.5, "Normal": 3.0, "Sport": 5.0}  # m/s²
+const EXPO := {"Cine": 0.45, "Normal": 0.25, "Sport": 0.15}  # suavidad cerca del centro de la palanca
+const DRAG := 0.3  # resistencia del aire (1/s)
+const G := 9.81
+const MAX_ALTITUDE := 120.0
 
 const TAKEOFF_HEIGHT := 1.2
 const CRASH_SPEED := 2.5
@@ -33,6 +42,11 @@ var _rotors: Array[Node3D] = []
 var _rotor_speed := 0.0
 var _takeoff_y := 0.0
 var _down_timer := 0.0
+var _home_y := 0.0
+var _yaw_rate := 0.0  # grados/s actuales
+## Aceleración horizontal que produce la inclinación actual (mundo).
+var tilt_acc := Vector3.ZERO
+var _time := 0.0
 
 
 func _ready() -> void:
@@ -109,7 +123,7 @@ func _build_model() -> void:
 	gimbal.position = Vector3(0, 0.055, -0.11)
 	add_child(gimbal)
 	fpv_camera = Camera3D.new()
-	fpv_camera.fov = 52.0
+	fpv_camera.fov = 46.0  # ~83° en diagonal, como la cámara del Mini 4K
 	fpv_camera.near = 0.03
 	fpv_camera.far = 1500.0
 	gimbal.add_child(fpv_camera)
@@ -143,8 +157,12 @@ func reset_to(pos: Vector3, yaw: float) -> void:
 	velocity = Vector3.ZERO
 	global_position = pos
 	heading = yaw
+	_home_y = pos.y
+	_yaw_rate = 0.0
+	tilt_acc = Vector3.ZERO
 	rotation = Vector3(0, yaw, 0)
 	body.rotation = Vector3.ZERO
+	body.position = Vector3.ZERO
 	motors_changed.emit(false)
 
 
@@ -186,25 +204,43 @@ func _physics_process(delta: float) -> void:
 			p = 0.0
 			r = 0.0
 
-	var max_h: float = MAX_H[mode]
-	var accel: float = ACCEL[mode]
+	# Curva de palanca (expo): movimientos finos cerca del centro
+	var e: float = EXPO[mode]
+	p = p * (1.0 - e) + p * p * p * e
+	r = r * (1.0 - e) + r * r * r * e
+	y = y * (1.0 - e) + y * y * y * e
 
-	heading -= y * deg_to_rad(YAW_RATE[mode]) * delta
+	# Giro con aceleración limitada: arranca y se detiene suave
+	_yaw_rate = move_toward(_yaw_rate, -y * float(YAW_RATE[mode]), float(YAW_ACCEL[mode]) * delta)
+	heading += deg_to_rad(_yaw_rate) * delta
 	rotation.y = heading
 
+	# Movimiento horizontal como un multirrotor real: para acelerar se inclina, y la
+	# inclinación tarda en cambiar. Al soltar la palanca se inclina hacia atrás para frenar.
+	var max_h: float = MAX_H[mode]
 	var fwd := Vector3(-sin(heading), 0.0, -cos(heading))
 	var right := Vector3(cos(heading), 0.0, -sin(heading))
-	var target_h: Vector3 = (fwd * p + right * r) * max_h
-	if target_h.length() > max_h:
-		target_h = target_h.normalized() * max_h
+	var stick := Vector2(r, p)
+	if stick.length() > 1.0:
+		stick = stick.normalized()
+	var target_h: Vector3 = (fwd * stick.y + right * stick.x) * max_h
 	var hv := Vector3(velocity.x, 0.0, velocity.z)
-	var a := accel
-	if target_h.length() < hv.length():
-		a *= 1.4  # frena un poco más fuerte de lo que acelera
-	hv = hv.move_toward(target_h, a * delta)
+	var a_cmd: Vector3 = (target_h - hv) * float(VEL_GAIN[mode]) + hv * DRAG
+	var max_a: float = G * tan(deg_to_rad(MAX_TILT[mode]))
+	if a_cmd.length() > max_a:
+		a_cmd = a_cmd.normalized() * max_a
+	var diff: Vector3 = a_cmd - tilt_acc
+	var max_step: float = G * deg_to_rad(TILT_RATE[mode]) * delta
+	if diff.length() > max_step:
+		diff = diff.normalized() * max_step
+	tilt_acc += diff
+	hv += (tilt_acc - hv * DRAG) * delta
 
+	# Vertical
 	var target_v: float = t * (float(MAX_UP[mode]) if t > 0.0 else float(MAX_DOWN[mode]))
-	var vy := move_toward(velocity.y, target_v, accel * 1.2 * delta)
+	if global_position.y - _home_y >= MAX_ALTITUDE and target_v > 0.0:
+		target_v = 0.0
+	var vy := move_toward(velocity.y, target_v, float(VERT_ACCEL[mode]) * delta)
 
 	var pre_speed := Vector3(hv.x, vy, hv.z).length()
 	velocity = Vector3(hv.x, vy, hv.z)
@@ -217,10 +253,14 @@ func _physics_process(delta: float) -> void:
 			_crash()
 			return
 
-	# Inclinación visual del cuerpo según lo que pide el piloto
-	var tilt := deg_to_rad(TILT[mode])
-	body.rotation.x = lerpf(body.rotation.x, -p * tilt, minf(1.0, 6.0 * delta))
-	body.rotation.z = lerpf(body.rotation.z, -r * tilt, minf(1.0, 6.0 * delta))
+	# Inclinación del cuerpo = la inclinación real que está usando para acelerar o frenar
+	var a_fwd := tilt_acc.dot(fwd)
+	var a_right := tilt_acc.dot(right)
+	body.rotation.x = -atan(a_fwd / G)
+	body.rotation.z = -atan(a_right / G)
+	# Pequeño balanceo de vuelo estacionario
+	_time += delta
+	body.position = Vector3(sin(_time * 1.7) * 0.004, sin(_time * 2.3) * 0.005, cos(_time * 1.3) * 0.004)
 
 	# Apagar motores al quedarse en el suelo con la palanca abajo
 	if is_on_floor() and t < -0.3:
@@ -229,6 +269,9 @@ func _physics_process(delta: float) -> void:
 			flying = false
 			auto_action = ""
 			body.rotation = Vector3.ZERO
+			body.position = Vector3.ZERO
+			tilt_acc = Vector3.ZERO
+			_yaw_rate = 0.0
 			motors_changed.emit(false)
 	else:
 		_down_timer = 0.0
@@ -238,6 +281,8 @@ func _crash() -> void:
 	flying = false
 	auto_action = ""
 	velocity = Vector3.ZERO
+	tilt_acc = Vector3.ZERO
+	_yaw_rate = 0.0
 	body.rotation = Vector3(0.6, 0.0, 0.9)
 	motors_changed.emit(false)
 	crashed.emit()
