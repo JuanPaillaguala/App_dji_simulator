@@ -67,6 +67,9 @@ jobs:
           set -e
           mkdir -p build
           ./godot --headless --import --quit || true
+          # Ejecuta el juego unos segundos sin pantalla para detectar errores de script
+          ./godot --headless --quit-after 300 2>&1 | tee run.log || true
+          if grep -q "SCRIPT ERROR\|Parse Error\|Failed to load script" run.log; then echo "Errores de script al ejecutar"; exit 1; fi
           ./godot --headless --export-debug "Android" build/simulador-mini.apk 2>&1 | tee export.log
           if grep -q "SCRIPT ERROR\|Parse Error" export.log; then echo "Errores de script"; exit 1; fi
           test -s build/simulador-mini.apk
