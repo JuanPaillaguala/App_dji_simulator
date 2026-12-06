@@ -54,8 +54,12 @@ jobs:
       - name: Configurar Android en Godot
         run: |
           set -e
-          keytool -genkeypair -v -keystore "$HOME/debug.keystore" -storepass android -alias androiddebugkey \
-            -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          # Llave fija: así cada versión nueva se instala encima de la anterior
+          cp android-keystore/debug.keystore "$HOME/debug.keystore"
+          # Número de versión dentro de la app (igual al de la Release)
+          sed -i "s/const VERSION := \"dev\"/const VERSION := \"0.1.${{ github.run_number }}\"/" scripts/version.gd
+          sed -i "s/^version\/code=.*/version\/code=${{ github.run_number }}/; s/^version\/name=.*/version\/name=\"0.1.${{ github.run_number }}\"/" export_presets.cfg
+          cat scripts/version.gd
           mkdir -p "$HOME/.config/godot"
           cat > "$HOME/.config/godot/editor_settings-4.4.tres" <<CFG
           [gd_resource type="EditorSettings" format=3]

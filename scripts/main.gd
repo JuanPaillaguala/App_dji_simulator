@@ -4,6 +4,8 @@ extends Node3D
 const InputManager := preload("res://scripts/input_manager.gd")
 const Drone := preload("res://scripts/drone.gd")
 const Hud := preload("res://scripts/hud.gd")
+const Menu := preload("res://scripts/menu.gd")
+const Updater := preload("res://scripts/updater.gd")
 
 const HOME := Vector3(0, 0, 0)
 const CAMERA_NAMES: Array[String] = ["dron", "detrás", "piloto"]
@@ -11,6 +13,8 @@ const CAMERA_NAMES: Array[String] = ["dron", "detrás", "piloto"]
 var input_mgr: Node
 var drone: CharacterBody3D
 var hud: CanvasLayer
+var menu: CanvasLayer
+var updater: Node
 var chase_cam: Camera3D
 var pilot_cam: Camera3D
 var cam_index := 0
@@ -59,6 +63,17 @@ func _ready() -> void:
 	input_mgr.connect("rc_mode", func(m: String) -> void:
 		drone.call("set_mode", m)
 		hud.call("set_mode", m))
+
+	updater = Updater.new()
+	add_child(updater)
+	menu = Menu.new()
+	menu.set("input_src", input_mgr)
+	menu.set("updater", updater)
+	add_child(menu)
+	hud.connect("menu_pressed", func() -> void: menu.call("open"))
+	updater.connect("update_available", func(v: String) -> void:
+		hud.call("show_message", "Hay una versión nueva (%s): ábrela en Menú" % v, 4.0))
+	updater.call("check", false)
 
 	_set_camera(0)
 	hud.call("show_message", "Pulsa Despegar para empezar", 3.0)
@@ -297,4 +312,5 @@ func _process(delta: float) -> void:
 		v.y,
 		drone.get("gimbal_pitch"))
 	var rc_on: bool = input_mgr.get("rc_active")
-	hud.call("set_controller", rc_on, str(input_mgr.get("rc_status")), float(input_mgr.get("rc_rate")))
+	hud.call("set_controller", rc_on, str(input_mgr.get("rc_status")), float(input_mgr.get("rc_rate")),
+		bool(input_mgr.call("uses_touch")))

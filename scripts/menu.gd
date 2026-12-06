@@ -1,0 +1,152 @@
+extends CanvasLayer
+## Menú: elegir el control, probar el RC-N1C y actualizar la app. Pausa el vuelo mientras está abierto.
+
+var input_src: Node
+var updater: Node
+
+var _source_buttons := {}
+var _rc_status: Label
+var _rc_values: Label
+var _invert_boxes := {}
+var _update_status: Label
+var _download_btn: Button
+
+const SOURCES := [["auto", "Automático"], ["touch", "Táctil"], ["pad", "Mando"], ["rc", "RC-N1C"]]
+const AXES := [["throttle", "Gas"], ["yaw", "Giro"], ["pitch", "Avance"], ["roll", "Lateral"]]
+
+
+func _ready() -> void:
+	layer = 10
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	visible = false
+
+	var dim := ColorRect.new()
+	dim.color = Color(0, 0, 0, 0.6)
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	add_child(dim)
+
+	var panel := PanelContainer.new()
+	panel.set_anchors_preset(Control.PRESET_FULL_RECT)
+	panel.offset_left = 120
+	panel.offset_right = -120
+	panel.offset_top = 50
+	panel.offset_bottom = -50
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.12, 0.13, 0.16, 0.97)
+	style.set_corner_radius_all(16)
+	style.set_content_margin_all(28)
+	panel.add_theme_stylebox_override("panel", style)
+	add_child(panel)
+
+	var scroll := ScrollContainer.new()
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	panel.add_child(scroll)
+	var box := VBoxContainer.new()
+	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	box.add_theme_constant_override("separation", 14)
+	scroll.add_child(box)
+
+	_label("Menú", 38, box)
+
+	# Control
+	_label("Control", 30, box)
+	_label("Automático usa el RC-N1C si está conectado; si no, el mando o la pantalla.", 20, box, true)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 12)
+	box.add_child(row)
+	var group := ButtonGroup.new()
+	for s: Array in SOURCES:
+		var b := _button(str(s[1]), row)
+		b.toggle_mode = true
+		b.button_group = group
+		var key := str(s[0])
+		b.pressed.connect(func() -> void: input_src.call("set_source", key))
+		_source_buttons[key] = b
+
+	_rc_status = _label("", 22, box)
+	_rc_values = _label("", 22, box)
+	_label("Invertir en el RC-N1C (si alguna palanca va al revés):", 22, box)
+	var inv_row := HBoxContainer.new()
+	inv_row.add_theme_constant_override("separation", 24)
+	box.add_child(inv_row)
+	for a: Array in AXES:
+		var cb := CheckBox.new()
+		cb.text = str(a[1])
+		cb.focus_mode = Control.FOCUS_NONE
+		cb.add_theme_font_size_override("font_size", 24)
+		var axis := str(a[0])
+		cb.toggled.connect(func(on: bool) -> void: input_src.call("set_invert", axis, on))
+		inv_row.add_child(cb)
+		_invert_boxes[axis] = cb
+
+	box.add_child(HSeparator.new())
+
+	# Actualizaciones
+	_label("Actualizaciones", 30, box)
+	_label("Versión instalada: " + str(updater.call("current_version")), 22, box)
+	_update_status = _label(str(updater.get("status")), 22, box, true)
+	var up_row := HBoxContainer.new()
+	up_row.add_theme_constant_override("separation", 12)
+	box.add_child(up_row)
+	var check := _button("Buscar actualización", up_row)
+	check.pressed.connect(func() -> void: updater.call("check", true))
+	_download_btn = _button("Descargar e instalar", up_row)
+	_download_btn.pressed.connect(func() -> void: updater.call("download"))
+	var page := _button("Abrir página de versiones", up_row)
+	page.pressed.connect(func() -> void: updater.call("open_releases"))
+	updater.connect("status_changed", func(t: String) -> void: _update_status.text = t)
+
+	box.add_child(HSeparator.new())
+	var close := _button("Volver al vuelo", box)
+	close.pressed.connect(close_menu)
+
+
+func _label(text: String, font_size: int, parent: Control, wrap := false) -> Label:
+	var l := Label.new()
+	l.text = text
+	l.add_theme_font_size_override("font_size", font_size)
+	if wrap:
+		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	parent.add_child(l)
+	return l
+
+
+func _button(text: String, parent: Control) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.custom_minimum_size = Vector2(200, 68)
+	b.focus_mode = Control.FOCUS_NONE
+	b.add_theme_font_size_override("font_size", 24)
+	parent.add_child(b)
+	return b
+
+
+func open() -> void:
+	var src := str(input_src.get("source"))
+	if _source_buttons.has(src):
+		(_source_buttons[src] as Button).button_pressed = true
+	var inv: Dictionary = input_src.get("rc_invert")
+	for axis: String in _invert_boxes.keys():
+		(_invert_boxes[axis] as CheckBox).set_pressed_no_signal(bool(inv[axis]))
+	_update_status.text = str(updater.get("status"))
+	visible = true
+	get_tree().paused = true
+
+
+func close_menu() -> void:
+	visible = false
+	get_tree().paused = false
+
+
+func _process(_delta: float) -> void:
+	if not visible:
+		return
+	var on: bool = input_src.get("rc_active")
+	_rc_status.text = "RC-N1C: " + ("conectado" if on else str(input_src.get("rc_status")))
+	var v: Array = input_src.get("rc_values")
+	if on and v.size() >= 5:
+		_rc_values.text = "Gas %+.2f   Giro %+.2f   Avance %+.2f   Lateral %+.2f   Rueda %+.2f" % [
+			float(v[1]), float(v[0]), float(v[3]), float(v[2]), float(v[4])]
+	else:
+		_rc_values.text = "Mueve las palancas con el control conectado para probarlo aquí."
+	_download_btn.disabled = not bool(updater.call("has_update"))

@@ -1,6 +1,7 @@
 .godot/
 build/
 *.keystore
+!android-keystore/debug.keystore
 android/
 addons/rcn1c/bin/
 android-plugin/**/build/

@@ -27,6 +27,15 @@ var gimbal := 0.0
 ## Lo ponen los botones táctiles del gimbal.
 var gimbal_touch := 0.0
 
+## De dónde salen las órdenes: "auto", "touch" (táctil), "pad" (mando) o "rc" (RC-N1C).
+var source := "auto"
+## Invertir ejes del RC-N1C: gas, giro, avance, lateral.
+var rc_invert := {"throttle": false, "yaw": false, "pitch": false, "roll": false}
+## Últimos valores crudos del RC-N1C (para la pantalla de prueba).
+var rc_values := [0.0, 0.0, 0.0, 0.0, 0.0]
+
+const SETTINGS_PATH := "user://ajustes.cfg"
+
 ## Control RC-N1C
 var rc_active := false
 var rc_status := "Sin conectar"
@@ -38,6 +47,8 @@ var _rc_mode := -1
 
 
 func _ready() -> void:
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	load_settings()
 	if Engine.has_singleton("Rcn1c"):
 		_rc = Engine.get_singleton("Rcn1c")
 	else:
@@ -58,6 +69,7 @@ func _poll_rc(delta: float) -> Array:
 	var st: Array = Array(_rc.call("getState"))
 	if st.size() < 9:
 		return []
+	rc_values = st.slice(0, 5)
 	if not rc_active:
 		_rc_mode = -1
 		_rc_buttons = int(st[5])
@@ -98,15 +110,63 @@ func _key_axis(neg: Key, pos: Key) -> float:
 	return v
 
 
+func _inv(v: float, axis: String) -> float:
+	return -v if rc_invert[axis] else v
+
+
+## true si las palancas táctiles deben verse en pantalla.
+func uses_touch() -> bool:
+	return source == "touch" or (source == "auto" and not rc_active)
+
+
+func set_source(s: String) -> void:
+	source = s
+	save_settings()
+
+
+func set_invert(axis: String, on: bool) -> void:
+	rc_invert[axis] = on
+	save_settings()
+
+
+func load_settings() -> void:
+	var cfg := ConfigFile.new()
+	if cfg.load(SETTINGS_PATH) != OK:
+		return
+	source = str(cfg.get_value("control", "source", "auto"))
+	for axis: String in rc_invert.keys():
+		rc_invert[axis] = bool(cfg.get_value("rc_invert", axis, false))
+
+
+func save_settings() -> void:
+	var cfg := ConfigFile.new()
+	cfg.set_value("control", "source", source)
+	for axis: String in rc_invert.keys():
+		cfg.set_value("rc_invert", axis, rc_invert[axis])
+	cfg.save(SETTINGS_PATH)
+
+
 func _process(delta: float) -> void:
-	var rc := _poll_rc(delta)
+	var rc := []
+	if source == "auto" or source == "rc":
+		rc = _poll_rc(delta)
+	else:
+		rc_active = false
+		rc_status = "Desactivado en el menú"
 	if rc_active:
 		# Modo 2: izquierda = gas (ly) y giro (lx); derecha = avance (ry) y lateral (rx)
-		throttle = _dz(float(rc[1]))
-		yaw = _dz(float(rc[0]))
-		pitch = _dz(float(rc[3]))
-		roll = _dz(float(rc[2]))
+		throttle = _inv(_dz(float(rc[1])), "throttle")
+		yaw = _inv(_dz(float(rc[0])), "yaw")
+		pitch = _inv(_dz(float(rc[3])), "pitch")
+		roll = _inv(_dz(float(rc[2])), "roll")
 		gimbal = _pick(_dz(float(rc[4])), gimbal_touch)
+		return
+	if source == "rc":
+		throttle = 0.0
+		yaw = 0.0
+		pitch = 0.0
+		roll = 0.0
+		gimbal = gimbal_touch
 		return
 
 	# Mando
@@ -129,6 +189,14 @@ func _process(delta: float) -> void:
 	var key_p := _key_axis(KEY_DOWN, KEY_UP)
 	var key_r := _key_axis(KEY_LEFT, KEY_RIGHT)
 
+	if source == "touch":
+		pad_t = 0.0
+		pad_y = 0.0
+		pad_p = 0.0
+		pad_r = 0.0
+	elif source == "pad":
+		l = Vector2.ZERO
+		r = Vector2.ZERO
 	throttle = _pick(_pick(pad_t, _dz(l.y)), key_t)
 	yaw = _pick(_pick(pad_y, _dz(l.x)), key_y)
 	pitch = _pick(_pick(pad_p, _dz(r.y)), key_p)

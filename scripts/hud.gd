@@ -5,6 +5,7 @@ signal takeoff_pressed
 signal camera_pressed
 signal mode_pressed
 signal reset_pressed
+signal menu_pressed
 
 const TouchStick := preload("res://scripts/touch_stick.gd")
 
@@ -21,6 +22,7 @@ var _message_time := 0.0
 var _controller: Label
 var _stick_labels: Array[Label] = []
 var _rc_was_on := false
+var _sticks_shown := true
 
 
 func _ready() -> void:
@@ -63,6 +65,8 @@ func _ready() -> void:
 	_camera_btn.pressed.connect(func() -> void: camera_pressed.emit())
 	var reset := _button("Reiniciar", buttons)
 	reset.pressed.connect(func() -> void: reset_pressed.emit())
+	var menu := _button("Menú", buttons)
+	menu.pressed.connect(func() -> void: menu_pressed.emit())
 
 	# Gimbal: mantener pulsado para subir o bajar la cámara
 	var gimbal_box := VBoxContainer.new()
@@ -164,18 +168,20 @@ func set_camera(cam_name: String) -> void:
 	_camera_btn.text = "Cámara: " + cam_name
 
 
-func set_controller(rc_on: bool, status: String, rate: float) -> void:
+func set_controller(rc_on: bool, status: String, rate: float, show_sticks: bool) -> void:
 	if rc_on:
 		_controller.text = "Control: RC-N1C (%d lecturas/s)" % int(rate)
 	else:
 		_controller.text = "Control: táctil o mando · RC-N1C: " + status
 	if rc_on != _rc_was_on:
 		_rc_was_on = rc_on
-		left_stick.visible = not rc_on
-		right_stick.visible = not rc_on
-		for l in _stick_labels:
-			l.visible = not rc_on
 		show_message("RC-N1C conectado" if rc_on else "RC-N1C desconectado", 2.0)
+	if show_sticks != _sticks_shown:
+		_sticks_shown = show_sticks
+		left_stick.visible = show_sticks
+		right_stick.visible = show_sticks
+		for l in _stick_labels:
+			l.visible = show_sticks
 
 
 func show_message(text: String, seconds := 2.0) -> void:
