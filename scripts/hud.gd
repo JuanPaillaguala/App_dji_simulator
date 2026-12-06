@@ -18,6 +18,9 @@ var _takeoff_btn: Button
 var _mode_btn: Button
 var _camera_btn: Button
 var _message_time := 0.0
+var _controller: Label
+var _stick_labels: Array[Label] = []
+var _rc_was_on := false
 
 
 func _ready() -> void:
@@ -35,9 +38,14 @@ func _ready() -> void:
 	panel.add_theme_stylebox_override("panel", style)
 	panel.position = Vector2(20, 20)
 	root.add_child(panel)
+	var info := VBoxContainer.new()
+	panel.add_child(info)
 	_telemetry = Label.new()
 	_telemetry.add_theme_font_size_override("font_size", 26)
-	panel.add_child(_telemetry)
+	info.add_child(_telemetry)
+	_controller = Label.new()
+	_controller.add_theme_font_size_override("font_size", 20)
+	info.add_child(_controller)
 
 	# Botones, arriba a la derecha
 	var buttons := VBoxContainer.new()
@@ -123,6 +131,7 @@ func _stick_label(root: Control, left: bool, text: String) -> void:
 	l.add_theme_color_override("font_color", Color(1, 1, 1, 0.8))
 	l.add_theme_color_override("font_outline_color", Color.BLACK)
 	l.add_theme_constant_override("outline_size", 6)
+	_stick_labels.append(l)
 	if left:
 		l.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
 		l.offset_left = 110
@@ -153,6 +162,20 @@ func set_mode(mode: String) -> void:
 
 func set_camera(cam_name: String) -> void:
 	_camera_btn.text = "Cámara: " + cam_name
+
+
+func set_controller(rc_on: bool, status: String, rate: float) -> void:
+	if rc_on:
+		_controller.text = "Control: RC-N1C (%d lecturas/s)" % int(rate)
+	else:
+		_controller.text = "Control: táctil o mando · RC-N1C: " + status
+	if rc_on != _rc_was_on:
+		_rc_was_on = rc_on
+		left_stick.visible = not rc_on
+		right_stick.visible = not rc_on
+		for l in _stick_labels:
+			l.visible = not rc_on
+		show_message("RC-N1C conectado" if rc_on else "RC-N1C desconectado", 2.0)
 
 
 func show_message(text: String, seconds := 2.0) -> void:

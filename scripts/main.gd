@@ -54,6 +54,11 @@ func _ready() -> void:
 	hud.connect("reset_pressed", _reset)
 	drone.connect("motors_changed", func(on: bool) -> void: hud.call("set_flying", on))
 	drone.connect("crashed", _on_crash)
+	input_mgr.connect("rc_takeoff_land", func() -> void: drone.call("takeoff_or_land"))
+	input_mgr.connect("rc_camera", _next_camera)
+	input_mgr.connect("rc_mode", func(m: String) -> void:
+		drone.call("set_mode", m)
+		hud.call("set_mode", m))
 
 	_set_camera(0)
 	hud.call("show_message", "Pulsa Despegar para empezar", 3.0)
@@ -291,3 +296,5 @@ func _process(delta: float) -> void:
 		Vector2(v.x, v.z).length(),
 		v.y,
 		drone.get("gimbal_pitch"))
+	var rc_on: bool = input_mgr.get("rc_active")
+	hud.call("set_controller", rc_on, str(input_mgr.get("rc_status")), float(input_mgr.get("rc_rate")))

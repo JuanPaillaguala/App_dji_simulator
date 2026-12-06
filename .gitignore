@@ -1,3 +1,7 @@
 .godot/
 build/
 *.keystore
+android/
+addons/rcn1c/bin/
+android-plugin/**/build/
+android-plugin/.gradle/

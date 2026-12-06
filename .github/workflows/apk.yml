@@ -26,6 +26,18 @@ jobs:
         with:
           packages: "platform-tools build-tools;34.0.0 platforms;android-34"
 
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Compilar el plugin del RC-N1C
+        run: |
+          set -e
+          cd android-plugin
+          gradle --no-daemon :plugin:assembleRelease
+          mkdir -p ../addons/rcn1c/bin
+          cp plugin/build/outputs/aar/plugin-release.aar ../addons/rcn1c/bin/rcn1c-release.aar
+
       - name: Descargar Godot y plantillas de exportación
         run: |
           set -e
@@ -70,7 +82,7 @@ jobs:
           # Ejecuta el juego unos segundos sin pantalla para detectar errores de script
           ./godot --headless --quit-after 300 2>&1 | tee run.log || true
           if grep -q "SCRIPT ERROR\|Parse Error\|Failed to load script" run.log; then echo "Errores de script al ejecutar"; exit 1; fi
-          ./godot --headless --export-debug "Android" build/simulador-mini.apk 2>&1 | tee export.log
+          ./godot --headless --install-android-build-template --export-debug "Android" build/simulador-mini.apk 2>&1 | tee export.log
           if grep -q "SCRIPT ERROR\|Parse Error" export.log; then echo "Errores de script"; exit 1; fi
           test -s build/simulador-mini.apk
 

@@ -3,7 +3,15 @@ extends Node
 ##   palanca izquierda: arriba/abajo = subir/bajar, lados = girar
 ##   palanca derecha:   arriba/abajo = avanzar/retroceder, lados = moverse de lado
 ## Fuentes: palancas táctiles, mando (Bluetooth/USB) y teclado (para probar en PC).
-## En la Fase 4 se añadirá aquí el control RC-N1C, sin tocar el resto del juego.
+## Y el control DJI RC-N1C por USB-C, a través del plugin Android "Rcn1c".
+
+signal rc_takeoff_land
+signal rc_camera
+signal rc_mode(mode: String)
+
+const RC_MODES: Array[String] = ["Sport", "Normal", "Cine"]  # código del interruptor 0, 1, 2
+const RC_BTN_RTH := 0x0080
+const RC_BTN_FN := 0x0002
 
 const DEADZONE := 0.08
 
@@ -18,6 +26,57 @@ var roll := 0.0
 var gimbal := 0.0
 ## Lo ponen los botones táctiles del gimbal.
 var gimbal_touch := 0.0
+
+## Control RC-N1C
+var rc_active := false
+var rc_status := "Sin conectar"
+var rc_rate := 0.0
+var _rc: Object
+var _rc_retry := 0.0
+var _rc_buttons := 0
+var _rc_mode := -1
+
+
+func _ready() -> void:
+	if Engine.has_singleton("Rcn1c"):
+		_rc = Engine.get_singleton("Rcn1c")
+	else:
+		rc_status = "Solo en Android"
+
+
+func _poll_rc(delta: float) -> Array:
+	if _rc == null:
+		return []
+	if not bool(_rc.call("isActive")):
+		rc_active = false
+		_rc_retry -= delta
+		if _rc_retry <= 0.0:
+			_rc_retry = 2.0  # reintenta cada 2 s: así se conecta solo al enchufar el control
+			_rc.call("connectController")
+		rc_status = str(_rc.call("getStatus"))
+		return []
+	var st: Array = Array(_rc.call("getState"))
+	if st.size() < 9:
+		return []
+	if not rc_active:
+		_rc_mode = -1
+		_rc_buttons = int(st[5])
+	rc_active = true
+	rc_rate = float(st[7])
+	rc_status = "RC-N1C conectado"
+
+	var buttons := int(st[5])
+	var pressed := buttons & ~_rc_buttons
+	_rc_buttons = buttons
+	if pressed & RC_BTN_RTH:
+		rc_takeoff_land.emit()
+	if pressed & RC_BTN_FN:
+		rc_camera.emit()
+	var mode_code := int(st[6])
+	if mode_code != _rc_mode and mode_code >= 0 and mode_code < RC_MODES.size():
+		_rc_mode = mode_code
+		rc_mode.emit(RC_MODES[mode_code])
+	return st
 
 
 func _dz(v: float) -> float:
@@ -39,7 +98,17 @@ func _key_axis(neg: Key, pos: Key) -> float:
 	return v
 
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
+	var rc := _poll_rc(delta)
+	if rc_active:
+		# Modo 2: izquierda = gas (ly) y giro (lx); derecha = avance (ry) y lateral (rx)
+		throttle = _dz(float(rc[1]))
+		yaw = _dz(float(rc[0]))
+		pitch = _dz(float(rc[3]))
+		roll = _dz(float(rc[2]))
+		gimbal = _pick(_dz(float(rc[4])), gimbal_touch)
+		return
+
 	# Mando
 	var pad_t := -_dz(Input.get_joy_axis(0, JOY_AXIS_LEFT_Y))
 	var pad_y := _dz(Input.get_joy_axis(0, JOY_AXIS_LEFT_X))

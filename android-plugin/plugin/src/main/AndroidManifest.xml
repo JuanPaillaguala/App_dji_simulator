@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-feature android:name="android.hardware.usb.host" android:required="false"/>
+    <application>
+        <meta-data
+            android:name="org.godotengine.plugin.v2.Rcn1c"
+            android:value="com.juanp.rcn1c.Rcn1cPlugin"/>
+    </application>
+</manifest>
