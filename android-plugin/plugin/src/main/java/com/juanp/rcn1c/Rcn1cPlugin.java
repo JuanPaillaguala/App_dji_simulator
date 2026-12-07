@@ -19,11 +19,17 @@ import org.godotengine.godot.plugin.UsedByGodot;
  * Plugin de Godot que lee el control DJI RC-N1C conectado por USB-C (OTG).
  * Desde GDScript: Engine.get_singleton("Rcn1c").
  */
-public class Rcn1cPlugin extends GodotPlugin implements Rcn1cUsbReader.Listener {
+public class Rcn1cPlugin extends GodotPlugin implements Rcn1cUsbReader.Listener, Rcn1cAoaReader.Listener {
     private static final String ACTION_USB_PERMISSION = "com.juanp.rcn1c.USB_PERMISSION";
 
     private Rcn1cUsbReader reader;
-    private volatile Rcn1cUsbReader.Frame last;
+    private Rcn1cAoaReader aoa;
+    private volatile float[] state = new float[9];
+    private volatile int lastButtons = 0x1000;
+    private long rateWindowStart = 0L;
+    private int rateCount = 0;
+    private volatile float rate = 0f;
+    private int requestedAccessory = 0;
     private volatile long lastFrameNs = 0L;
     private volatile String status = "Sin conectar";
     private int requestedFor = -1;
@@ -51,15 +57,15 @@ public class Rcn1cPlugin extends GodotPlugin implements Rcn1cUsbReader.Listener 
                 status = "USB no disponible";
                 return "error";
             }
-            if (reader != null && reader.isRunning()) return "running";
+            if ((reader != null && reader.isRunning()) || (aoa != null && aoa.isRunning())) return "running";
             UsbDevice device = Rcn1cUsbReader.findDji(manager);
             if (device == null) {
                 requestedFor = -1;
                 UsbAccessory[] acc = manager.getAccessoryList();
                 if (acc != null && acc.length > 0) {
-                    status = "Conectado por el cable de arriba: usa el USB-C de abajo del control";
-                    return "accessory";
+                    return connectAccessory(manager, acc[0]);
                 }
+                requestedAccessory = 0;
                 status = "No se ve el control por USB";
                 return "no_device";
             }
@@ -83,6 +89,27 @@ public class Rcn1cPlugin extends GodotPlugin implements Rcn1cUsbReader.Listener 
             status = "Error: " + t;
             return "error";
         }
+    }
+
+    /** El control actúa como host y el teléfono como accesorio (como con la app oficial). */
+    private String connectAccessory(UsbManager manager, UsbAccessory accessory) {
+        if (!manager.hasPermission(accessory)) {
+            int key = accessory.hashCode();
+            if (requestedAccessory != key) {
+                requestedAccessory = key;
+                Activity activity = getActivity();
+                int flags = Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0;
+                PendingIntent pending = PendingIntent.getBroadcast(activity, 2,
+                        new Intent(ACTION_USB_PERMISSION).setPackage(activity.getPackageName()), flags);
+                manager.requestPermission(accessory, pending);
+                status = "Acepta el permiso para usar el control";
+            } else {
+                status = "Falta el permiso: desconecta y vuelve a conectar el control";
+            }
+            return "permission";
+        }
+        aoa = new Rcn1cAoaReader(manager, this);
+        return aoa.start(accessory) ? "started" : "error";
     }
 
     /** Lista de dispositivos USB que ve el teléfono, para diagnosticar la conexión. */
@@ -127,12 +154,13 @@ public class Rcn1cPlugin extends GodotPlugin implements Rcn1cUsbReader.Listener 
     @UsedByGodot
     public void disconnectController() {
         if (reader != null) reader.stop();
+        if (aoa != null) aoa.stop();
     }
 
     @UsedByGodot
     public boolean isActive() {
-        return reader != null && reader.isRunning()
-                && System.nanoTime() - lastFrameNs < 500_000_000L;
+        boolean on = (reader != null && reader.isRunning()) || (aoa != null && aoa.isRunning());
+        return on && System.nanoTime() - lastFrameNs < 1_000_000_000L;
     }
 
     @UsedByGodot
@@ -146,11 +174,37 @@ public class Rcn1cPlugin extends GodotPlugin implements Rcn1cUsbReader.Listener 
      */
     @UsedByGodot
     public float[] getState() {
-        Rcn1cUsbReader.Frame f = last;
-        if (f == null) return new float[9];
-        return new float[]{
-                norm(f.rawLx), norm(f.rawLy), norm(f.rawRx), norm(f.rawRy), norm(f.rawCamera),
-                f.buttonMask, f.mode, f.packetsPerSecond, isActive() ? 1f : 0f};
+        float[] s = state.clone();
+        s[7] = rate;
+        s[8] = isActive() ? 1f : 0f;
+        return s;
+    }
+
+    private void publish(int lx, int ly, int rx, int ry, int wheel, int buttons) {
+        if (buttons < 0) buttons = lastButtons;  // la respuesta a la consulta no trae botones
+        lastButtons = buttons;
+        float[] s = new float[9];
+        s[0] = norm(lx);
+        s[1] = norm(ly);
+        s[2] = norm(rx);
+        s[3] = norm(ry);
+        s[4] = norm(wheel);
+        s[5] = buttons;
+        s[6] = (buttons & 0x3000) >> 12;
+        state = s;
+        long now = System.nanoTime();
+        lastFrameNs = now;
+        rateCount++;
+        if (now - rateWindowStart >= 1_000_000_000L) {
+            rate = rateCount * 1e9f / (now - rateWindowStart);
+            rateCount = 0;
+            rateWindowStart = now;
+        }
+    }
+
+    @Override
+    public void onSticks(int lx, int ly, int rx, int ry, int wheel, int buttons) {
+        publish(lx, ly, rx, ry, wheel, buttons);
     }
 
     private static float norm(int raw) {
@@ -164,9 +218,8 @@ public class Rcn1cPlugin extends GodotPlugin implements Rcn1cUsbReader.Listener 
     }
 
     @Override
-    public void onFrame(Rcn1cUsbReader.Frame frame) {
-        last = frame;
-        lastFrameNs = System.nanoTime();
+    public void onFrame(Rcn1cUsbReader.Frame f) {
+        publish(f.rawLx, f.rawLy, f.rawRx, f.rawRy, f.rawCamera, f.buttonMask);
     }
 
     @Override
@@ -177,5 +230,6 @@ public class Rcn1cPlugin extends GodotPlugin implements Rcn1cUsbReader.Listener 
     @Override
     public void onMainDestroy() {
         if (reader != null) reader.stop();
+        if (aoa != null) aoa.stop();
     }
 }

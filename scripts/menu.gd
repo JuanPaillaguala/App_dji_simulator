@@ -68,7 +68,7 @@ func _ready() -> void:
 
 	_rc_status = _label("", 22, box)
 	_rc_values = _label("", 22, box)
-	_label("Conecta el teléfono al puerto USB-C de ABAJO del control (el de cargar) con un cable de datos USB-C a USB-C, y enciende el control. Si tu teléfono tiene la opción OTG en Ajustes, actívala.", 20, box, true)
+	_label("Conecta el teléfono al control con su cable (como para volar con DJI Fly) y enciende el control. Cierra DJI Fly antes (si Android pregunta qué app abrir, elige esta) y acepta el permiso que aparece.", 20, box, true)
 	_rc_diag = _label("", 18, box, true)
 	_rc_diag.add_theme_color_override("font_color", Color(0.75, 0.8, 0.9))
 	_label("Invertir en el RC-N1C (si alguna palanca va al revés):", 22, box)
@@ -169,7 +169,7 @@ func _process(_delta: float) -> void:
 	if not visible:
 		return
 	var on: bool = input_src.get("rc_active")
-	_rc_status.text = "RC-N1C: " + ("conectado" if on else str(input_src.get("rc_status")))
+	_rc_status.text = "RC-N1C: " + ("conectado · " if on else "") + str(input_src.get("rc_status"))
 	var v: Array = input_src.get("rc_values")
 	if on and v.size() >= 5:
 		_rc_values.text = "Gas %+.2f   Giro %+.2f   Avance %+.2f   Lateral %+.2f   Rueda %+.2f" % [

@@ -39,6 +39,8 @@ const SETTINGS_PATH := "user://ajustes.cfg"
 ## Control RC-N1C
 var rc_active := false
 var rc_status := "Sin conectar"
+var _rc_smooth: Array = []
+var rc_active_prev := false
 var rc_rate := 0.0
 ## Diagnóstico: dispositivos USB que ve el teléfono.
 var rc_devices := ""
@@ -64,6 +66,7 @@ func _poll_rc(delta: float) -> Array:
 		return []
 	if not bool(_rc.call("isActive")):
 		rc_active = false
+		rc_active_prev = false
 		_rc_retry -= delta
 		if _rc_retry <= 0.0:
 			_rc_retry = 2.0  # reintenta cada 2 s: así se conecta solo al enchufar el control
@@ -80,7 +83,15 @@ func _poll_rc(delta: float) -> Array:
 		_rc_buttons = int(st[5])
 	rc_active = true
 	rc_rate = float(st[7])
-	rc_status = "RC-N1C conectado"
+	rc_status = str(_rc.call("getStatus"))
+	# Suaviza las palancas: por el modo accesorio llegan unas 9 veces por segundo
+	if _rc_smooth.size() != 5 or not rc_active_prev:
+		_rc_smooth = st.slice(0, 5)
+	var k := clampf(delta * 18.0, 0.0, 1.0)
+	for i in 5:
+		_rc_smooth[i] = lerpf(float(_rc_smooth[i]), float(st[i]), k)
+		st[i] = _rc_smooth[i]
+	rc_active_prev = true
 
 	var buttons := int(st[5])
 	var pressed := buttons & ~_rc_buttons
