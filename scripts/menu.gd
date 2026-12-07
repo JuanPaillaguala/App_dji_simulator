@@ -9,6 +9,7 @@ var _wind_buttons: Array[Button] = []
 var _source_buttons := {}
 var _rc_status: Label
 var _rc_values: Label
+var _rc_diag: Label
 var _invert_boxes := {}
 var _update_status: Label
 var _download_btn: Button
@@ -67,6 +68,9 @@ func _ready() -> void:
 
 	_rc_status = _label("", 22, box)
 	_rc_values = _label("", 22, box)
+	_label("Conecta el teléfono al puerto USB-C de ABAJO del control (el de cargar) con un cable de datos USB-C a USB-C, y enciende el control. Si tu teléfono tiene la opción OTG en Ajustes, actívala.", 20, box, true)
+	_rc_diag = _label("", 18, box, true)
+	_rc_diag.add_theme_color_override("font_color", Color(0.75, 0.8, 0.9))
 	_label("Invertir en el RC-N1C (si alguna palanca va al revés):", 22, box)
 	var inv_row := HBoxContainer.new()
 	inv_row.add_theme_constant_override("separation", 24)
@@ -173,3 +177,7 @@ func _process(_delta: float) -> void:
 	else:
 		_rc_values.text = "Mueve las palancas con el control conectado para probarlo aquí."
 	_download_btn.disabled = not bool(updater.call("has_update"))
+	if bool(input_src.get("rc_plugin_loaded")):
+		_rc_diag.text = "USB que ve el teléfono:\n" + str(input_src.get("rc_devices"))
+	else:
+		_rc_diag.text = "Lector USB no disponible en este dispositivo (solo funciona en el APK de Android)."

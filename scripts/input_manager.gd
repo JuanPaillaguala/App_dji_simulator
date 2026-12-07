@@ -40,6 +40,9 @@ const SETTINGS_PATH := "user://ajustes.cfg"
 var rc_active := false
 var rc_status := "Sin conectar"
 var rc_rate := 0.0
+## Diagnóstico: dispositivos USB que ve el teléfono.
+var rc_devices := ""
+var rc_plugin_loaded := false
 var _rc: Object
 var _rc_retry := 0.0
 var _rc_buttons := 0
@@ -51,6 +54,7 @@ func _ready() -> void:
 	load_settings()
 	if Engine.has_singleton("Rcn1c"):
 		_rc = Engine.get_singleton("Rcn1c")
+		rc_plugin_loaded = true
 	else:
 		rc_status = "Solo en Android"
 
@@ -64,6 +68,7 @@ func _poll_rc(delta: float) -> Array:
 		if _rc_retry <= 0.0:
 			_rc_retry = 2.0  # reintenta cada 2 s: así se conecta solo al enchufar el control
 			_rc.call("connectController")
+			rc_devices = str(_rc.call("listDevices"))
 		rc_status = str(_rc.call("getStatus"))
 		return []
 	var st: Array = Array(_rc.call("getState"))
