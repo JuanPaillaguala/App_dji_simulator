@@ -5,6 +5,8 @@ extends CharacterBody3D
 signal crashed
 signal motors_changed(on: bool)
 signal warning(text: String)
+## Apagó los motores en el suelo sin chocar.
+signal landed
 
 # Valores por modo. Subida/bajada/velocidad máxima y 40° de inclinación en Sport salen de la
 # ficha oficial del Mini 4K; los de Cine y Normal son los del manual del Mini 2 (misma estructura).
@@ -72,6 +74,13 @@ var _yaw_rate := 0.0  # grados/s actuales
 ## Aceleración horizontal que produce la inclinación actual (mundo).
 var tilt_acc := Vector3.ZERO
 var _time := 0.0
+## Esfuerzo de los motores: 1 = estacionario, más al subir o acelerar (para el sonido).
+var motor_load := 0.0
+## Giro de las hélices de 0 (paradas) a 1 (en vuelo).
+var spool := 0.0
+## Distancia al suelo o techo que hay debajo (m); -1 si está muy alto.
+var ground_dist := -1.0
+var _ray: RayCast3D
 
 
 func _ready() -> void:
@@ -83,6 +92,11 @@ func _ready() -> void:
 	shape.position = Vector3(0, 0.05, 0)
 	add_child(shape)
 	floor_max_angle = deg_to_rad(40.0)
+	# Sensor hacia abajo (como los sensores de visión inferiores): protección al aterrizar
+	_ray = RayCast3D.new()
+	_ray.target_position = Vector3(0, -6.0, 0)
+	_ray.position = Vector3(0, 0.05, 0)
+	add_child(_ray)
 
 
 func _mat(color: Color, alpha := 1.0) -> StandardMaterial3D:
@@ -244,6 +258,10 @@ func _physics_process(delta: float) -> void:
 	gimbal.rotation.x = deg_to_rad(gimbal_pitch)
 
 	_rotor_speed = move_toward(_rotor_speed, 40.0 if flying else 0.0, 60.0 * delta)
+	spool = _rotor_speed / 40.0
+	ground_dist = -1.0
+	if _ray.is_colliding():
+		ground_dist = global_position.y - _ray.get_collision_point().y
 	for r in _rotors:
 		r.rotate_y(_rotor_speed * delta)
 
@@ -253,6 +271,7 @@ func _physics_process(delta: float) -> void:
 
 	if not flying:
 		velocity = Vector3.ZERO
+		motor_load = move_toward(motor_load, 0.0, 2.0 * delta)
 		return
 
 	var t: float = input_src.get("throttle")
@@ -327,6 +346,14 @@ func _physics_process(delta: float) -> void:
 	if reached and not at_max_altitude:
 		warning.emit("Altura máxima alcanzada (120 m)")
 	at_max_altitude = reached
+	# Protección de aterrizaje: cerca del suelo baja despacio, como el Mini con sus sensores
+	var near_ground := ground_dist >= 0.0 and ground_dist < 1.2
+	if near_ground and target_v < -0.7 and auto_action != "takeoff":
+		target_v = -0.7
+	# Efecto suelo: bajo 0,5 m el aire rebota y el dron flota y tiembla un poco
+	if ground_dist >= 0.0 and ground_dist < 0.5 and auto_action != "land" and t > -0.3:
+		target_v += (0.5 - ground_dist) * 0.8
+	var vy_before := velocity.y
 	var vy := move_toward(velocity.y, target_v, float(VERT_ACCEL[mode]) * delta)
 
 	var pre_speed := Vector3(hv.x, vy, hv.z).length()
@@ -346,8 +373,15 @@ func _physics_process(delta: float) -> void:
 	body.rotation.x = -atan(a_fwd / G)
 	body.rotation.z = -atan(a_right / G)
 	_drain_battery(delta, Vector2(hv.x, hv.z).length(), vy)
-	# Pequeño balanceo de vuelo estacionario
-	body.position = Vector3(sin(_time * 1.7) * 0.004, sin(_time * 2.3) * 0.005, cos(_time * 1.3) * 0.004)
+	# Esfuerzo de motores: sostener el peso con la inclinación + aceleración vertical
+	var tilt_cos := cos(clampf(atan(tilt_acc.length() / G), 0.0, 1.2))
+	var load_now := (1.0 + (vy - vy_before) / maxf(delta, 0.001) / G) / tilt_cos + wind_speed() * 0.015
+	motor_load = lerpf(motor_load, clampf(load_now, 0.6, 1.7), minf(1.0, 6.0 * delta))
+	# Pequeño balanceo de vuelo estacionario (más fuerte con viento y pegado al suelo)
+	var wob := 1.0 + wind_speed() * 0.12
+	if ground_dist >= 0.0 and ground_dist < 0.5:
+		wob += 1.5
+	body.position = Vector3(sin(_time * 1.7) * 0.004, sin(_time * 2.3) * 0.005, cos(_time * 1.3) * 0.004) * wob
 
 	# Apagar motores al quedarse en el suelo con la palanca abajo
 	if is_on_floor() and t < -0.3:
@@ -360,6 +394,7 @@ func _physics_process(delta: float) -> void:
 			tilt_acc = Vector3.ZERO
 			_yaw_rate = 0.0
 			motors_changed.emit(false)
+			landed.emit()
 	else:
 		_down_timer = 0.0
 

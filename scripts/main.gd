@@ -7,6 +7,8 @@ const Hud := preload("res://scripts/hud.gd")
 const Menu := preload("res://scripts/menu.gd")
 const Updater := preload("res://scripts/updater.gd")
 const World := preload("res://scripts/world.gd")
+const Training := preload("res://scripts/training.gd")
+const Audio := preload("res://scripts/audio.gd")
 
 const HOME := Vector3(0, 0, 0)
 const CAMERA_NAMES: Array[String] = ["dron", "detrás", "piloto"]
@@ -17,6 +19,8 @@ var drone: CharacterBody3D
 var hud: CanvasLayer
 var menu: CanvasLayer
 var updater: Node
+var training: Node3D
+var audio: Node
 var chase_cam: Camera3D
 var pilot_cam: Camera3D
 var cam_index := 0
@@ -46,6 +50,14 @@ func _ready() -> void:
 	add_child(drone)
 	drone.call("reset_to", HOME, 0.0)
 
+	training = Training.new()
+	training.set("world", world)
+	training.set("drone", drone)
+	add_child(training)
+	audio = Audio.new()
+	audio.set("drone", drone)
+	add_child(audio)
+
 	chase_cam = Camera3D.new()
 	chase_cam.fov = 60.0
 	chase_cam.far = 1500.0
@@ -70,12 +82,19 @@ func _ready() -> void:
 	hud.connect("replay_pressed", _toggle_replay)
 	hud.connect("gimbal_drag", func(deg: float) -> void:
 		drone.set("gimbal_pitch", clampf(float(drone.get("gimbal_pitch")) + deg, -90.0, 20.0)))
-	drone.connect("warning", func(text: String) -> void: hud.call("show_message", text, 3.0))
+	drone.connect("warning", func(text: String) -> void:
+		hud.call("show_message", text, 3.0)
+		audio.call("play", "notice"))
+	drone.connect("landed", func() -> void: training.call("on_landed"))
+	training.connect("message", func(text: String, secs: float) -> void: hud.call("show_message", text, secs))
+	training.connect("sound", func(s: String) -> void: audio.call("play", s))
 	var comp: Control = hud.get("compass")
 	comp.set("pond", World.POND)
 	comp.set("pond_radius", World.POND_RADIUS)
 	comp.set("road_x", World.ROAD_X)
-	hud.connect("mode_pressed", func() -> void: hud.call("set_mode", drone.call("next_mode")))
+	hud.connect("mode_pressed", func() -> void:
+		hud.call("set_mode", drone.call("next_mode"))
+		audio.call("play", "notice"))
 	hud.connect("camera_pressed", _next_camera)
 	hud.connect("reset_pressed", _reset)
 	drone.connect("motors_changed", func(on: bool) -> void: hud.call("set_flying", on))
@@ -88,7 +107,8 @@ func _ready() -> void:
 	input_mgr.connect("rc_camera", _next_camera)
 	input_mgr.connect("rc_mode", func(m: String) -> void:
 		drone.call("set_mode", m)
-		hud.call("set_mode", m))
+		hud.call("set_mode", m)
+		audio.call("play", "notice"))
 
 	updater = Updater.new()
 	add_child(updater)
@@ -96,8 +116,11 @@ func _ready() -> void:
 	menu.set("input_src", input_mgr)
 	menu.set("updater", updater)
 	menu.set("drone", drone)
+	menu.set("training", training)
+	menu.set("audio", audio)
 	add_child(menu)
 	hud.connect("menu_pressed", func() -> void: menu.call("open"))
+	menu.connect("exercise_chosen", _start_exercise)
 	updater.connect("update_available", func(v: String) -> void:
 		hud.call("show_message", "Hay una versión nueva (%s): ábrela en Menú" % v, 4.0))
 	updater.call("check", false)
@@ -117,6 +140,7 @@ func _set_camera(i: int) -> void:
 		_:
 			pilot_cam.current = true
 	hud.call("set_camera", CAMERA_NAMES[cam_index])
+	audio.set("fpv", cam_index == 0)
 
 
 func _next_camera() -> void:
@@ -129,10 +153,19 @@ func _reset() -> void:
 	_reset_timer = 0.0
 	drone.call("reset_to", HOME, 0.0)
 	chase_cam.global_position = HOME + Vector3(0, 1.0, 2.5)
+	training.call("restart")
+
+
+func _start_exercise(ex: String) -> void:
+	training.call("start", ex)
+	_reset()
+	hud.call("show_message", str(Training.HELP[ex]), 5.0)
 
 
 func _on_crash() -> void:
 	hud.call("show_message", "¡Choque! Puedes verlo en Repetición", 3.0)
+	audio.call("play", "crash")
+	training.call("on_crash")
 	_reset_timer = 3.0
 
 
@@ -272,6 +305,8 @@ func _process(delta: float) -> void:
 
 	var body: Node3D = drone.get("body")
 	hud.call("set_nav", heading, HOME - dpos, HOME + PILOT_POS - dpos, body.rotation.x, body.rotation.z)
+	var target = training.call("current_target")
+	hud.call("set_task", str(training.call("status_text")), target != null, (target - dpos) if target != null else Vector3.ZERO)
 	var st := _status_text()
 	var dist := Vector2(dpos.x - HOME.x, dpos.z - HOME.z).length()
 	var link := 4 if dist < 300.0 else (3 if dist < 600.0 else (2 if dist < 900.0 else 1))
