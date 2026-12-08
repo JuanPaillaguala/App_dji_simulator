@@ -1,9 +1,20 @@
 extends CanvasLayer
-## Menú: elegir el control, probar el RC-N1C y actualizar la app. Pausa el vuelo mientras está abierto.
+## Menú: pruebas de vuelo, elegir el control, probar el RC-N1C, viento, sonido y actualizar la app.
+## Pausa el vuelo mientras está abierto.
+
+signal exercise_chosen(exercise: String)
+
+const Training := preload("res://scripts/training.gd")
 
 var input_src: Node
 var updater: Node
 var drone: Node
+var training: Node
+var audio: Node
+var _exercise_buttons := {}
+var _records: Label
+var _sound_box: CheckBox
+var _volume: HSlider
 var _wind_buttons: Array[Button] = []
 
 var _source_buttons := {}
@@ -50,6 +61,28 @@ func _ready() -> void:
 	scroll.add_child(box)
 
 	_label("Menú", 38, box)
+
+	# Pruebas de vuelo
+	_label("Pruebas de vuelo", 30, box)
+	_label("Elige una prueba: el dron vuelve al punto de despegue y el tiempo corre desde que despegas. La columna verde y la «O» del indicador marcan el siguiente objetivo.", 20, box, true)
+	var ex_row := HFlowContainer.new()
+	ex_row.add_theme_constant_override("h_separation", 12)
+	ex_row.add_theme_constant_override("v_separation", 12)
+	box.add_child(ex_row)
+	var ex_group := ButtonGroup.new()
+	for ex: String in Training.EXERCISES:
+		var eb := _button(str(Training.NAMES[ex]), ex_row)
+		eb.toggle_mode = true
+		eb.button_group = ex_group
+		eb.custom_minimum_size = Vector2(240, 68)
+		eb.pressed.connect(func() -> void:
+			close_menu()
+			exercise_chosen.emit(ex))
+		_exercise_buttons[ex] = eb
+	_records = _label("", 20, box, true)
+	_records.add_theme_color_override("font_color", Color(0.75, 1.0, 0.8))
+
+	box.add_child(HSeparator.new())
 
 	# Control
 	_label("Control", 30, box)
@@ -105,6 +138,32 @@ func _ready() -> void:
 
 	box.add_child(HSeparator.new())
 
+	# Sonido
+	_label("Sonido", 30, box)
+	var snd_row := HBoxContainer.new()
+	snd_row.add_theme_constant_override("separation", 24)
+	box.add_child(snd_row)
+	_sound_box = CheckBox.new()
+	_sound_box.text = "Sonido activado"
+	_sound_box.focus_mode = Control.FOCUS_NONE
+	_sound_box.add_theme_font_size_override("font_size", 24)
+	_sound_box.toggled.connect(func(on: bool) -> void: audio.call("set_enabled", on))
+	snd_row.add_child(_sound_box)
+	var vol_lbl := Label.new()
+	vol_lbl.text = "Volumen de motores"
+	vol_lbl.add_theme_font_size_override("font_size", 22)
+	snd_row.add_child(vol_lbl)
+	_volume = HSlider.new()
+	_volume.min_value = 0.0
+	_volume.max_value = 1.0
+	_volume.step = 0.05
+	_volume.custom_minimum_size = Vector2(320, 48)
+	_volume.focus_mode = Control.FOCUS_NONE
+	_volume.value_changed.connect(func(v: float) -> void: audio.call("set_motor_volume", v))
+	snd_row.add_child(_volume)
+
+	box.add_child(HSeparator.new())
+
 	# Actualizaciones
 	_label("Actualizaciones", 30, box)
 	_label("Versión instalada: " + str(updater.call("current_version")), 22, box)
@@ -156,6 +215,16 @@ func open() -> void:
 	var lvl := int(drone.get("wind_level"))
 	if lvl >= 0 and lvl < _wind_buttons.size():
 		_wind_buttons[lvl].button_pressed = true
+	var cur := str(training.get("exercise"))
+	if _exercise_buttons.has(cur):
+		(_exercise_buttons[cur] as Button).set_pressed_no_signal(true)
+	var rec: Array[String] = []
+	for ex: String in Training.EXERCISES:
+		if ex != "free":
+			rec.append("%s: %s" % [Training.NAMES[ex], training.call("record_text", ex)])
+	_records.text = "   ·   ".join(rec)
+	_sound_box.set_pressed_no_signal(bool(audio.get("enabled")))
+	_volume.set_value_no_signal(float(audio.get("motor_volume")))
 	visible = true
 	get_tree().paused = true
 

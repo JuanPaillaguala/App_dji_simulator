@@ -1,6 +1,7 @@
 extends Node3D
-## Escenario: cielo, luz, terreno con colinas, pasto, camino, laguna, árboles, casas y postes.
-## Todo se genera con código (sin archivos de modelos) y con una semilla fija.
+## Escenario: cielo con nubes, luz, terreno con colinas y montañas, pasto, camino, laguna, árboles,
+## arbustos, rocas, casas y postes. Todo se genera con código (sin archivos de modelos) y con una
+## semilla fija. Las pistas de las pruebas de vuelo las arma training.gd en las zonas reservadas.
 
 const SIZE := 1000.0  # metros de lado
 const CELLS := 160  # resolución del terreno
@@ -9,6 +10,20 @@ const HILL_RADIUS := 220.0  # a partir de aquí, colinas completas
 const POND := Vector3(38, 0, -46)
 const POND_RADIUS := 11.0
 const ROAD_X := -22.0
+
+# Pistas de las pruebas de vuelo (training.gd). Aquí no se ponen árboles ni casas.
+const RINGS_CENTER := Vector3(0, 0, -85)
+const RINGS_RADIUS := 32.0
+const SLALOM_X := -52.0
+const SLALOM_Z0 := 5.0
+const SLALOM_STEP := 12.0
+const SLALOM_POLES := 6
+const PADS: Array[Vector3] = [Vector3(24, 0, 14), Vector3(52, 0, -12), Vector3(58, 0, 34)]
+const PLATFORM_HEIGHT := 6.0  # la última plataforma está sobre una torre
+const TOWER := Vector3(-30, 0, 60)
+const RESERVED: Array[Vector3] = [  # x, z, radio
+	Vector3(0, -85, 42), Vector3(-52, -25, 38), Vector3(24, 14, 7), Vector3(52, -12, 7),
+	Vector3(58, 34, 9), Vector3(-30, 60, 32)]
 
 var _noise := FastNoiseLite.new()
 var _rng := RandomNumberGenerator.new()
@@ -21,10 +36,12 @@ func _ready() -> void:
 	_rng.seed = 4242
 	_build_environment()
 	_build_terrain()
+	_build_mountains()
 	_build_road_and_pond()
 	_build_pad()
 	_build_trees()
 	_build_houses()
+	_build_bushes_and_rocks()
 	_build_poles()
 
 
@@ -45,15 +62,11 @@ func height_at(x: float, z: float) -> float:
 
 func _build_environment() -> void:
 	var env := Environment.new()
-	var sky_mat := ProceduralSkyMaterial.new()
-	sky_mat.sky_top_color = Color(0.22, 0.42, 0.78)
-	sky_mat.sky_horizon_color = Color(0.68, 0.78, 0.9)
-	sky_mat.sky_curve = 0.12
-	sky_mat.ground_horizon_color = Color(0.68, 0.78, 0.9)
-	sky_mat.ground_bottom_color = Color(0.25, 0.3, 0.25)
-	sky_mat.sun_angle_max = 20.0
+	var sky_mat := ShaderMaterial.new()
+	sky_mat.shader = _sky_shader()
 	var sky := Sky.new()
 	sky.sky_material = sky_mat
+	sky.radiance_size = Sky.RADIANCE_SIZE_64
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
@@ -84,6 +97,77 @@ func _build_environment() -> void:
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 	sun.directional_shadow_max_distance = 90.0
 	add_child(sun)
+
+
+## Cielo propio: degradado, sol con halo y nubes (ruido proyectado sobre una bóveda).
+## No usa TIME, así la luz ambiente se calcula una sola vez y no cuesta en el teléfono.
+func _sky_shader() -> Shader:
+	var sh := Shader.new()
+	sh.code = """
+shader_type sky;
+
+uniform vec3 top_color = vec3(0.16, 0.36, 0.74);
+uniform vec3 horizon_color = vec3(0.66, 0.77, 0.9);
+uniform vec3 ground_color = vec3(0.3, 0.34, 0.3);
+uniform float cloud_cover = 0.52;
+
+float hash(vec2 p) {
+	p = fract(p * vec2(123.34, 456.21));
+	p += dot(p, p + 45.32);
+	return fract(p.x * p.y);
+}
+
+float vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	float a = hash(i);
+	float b = hash(i + vec2(1.0, 0.0));
+	float c = hash(i + vec2(0.0, 1.0));
+	float d = hash(i + vec2(1.0, 1.0));
+	return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+float fbm(vec2 p) {
+	float v = 0.0;
+	float amp = 0.5;
+	for (int i = 0; i < 5; i++) {
+		v += amp * vnoise(p);
+		p = p * 2.03 + vec2(17.1, 9.2);
+		amp *= 0.5;
+	}
+	return v;
+}
+
+void sky() {
+	vec3 dir = EYEDIR;
+	float h = dir.y;
+	vec3 col;
+	if (h >= 0.0) {
+		col = mix(horizon_color, top_color, pow(clamp(h, 0.0, 1.0), 0.55));
+	} else {
+		col = mix(horizon_color, ground_color, clamp(-h * 5.0, 0.0, 1.0));
+	}
+	float sun_amount = 0.0;
+	if (LIGHT0_ENABLED) {
+		float sd = max(dot(dir, LIGHT0_DIRECTION), 0.0);
+		sun_amount = sd;
+		col += LIGHT0_COLOR * (pow(sd, 1200.0) * 12.0 + pow(sd, 12.0) * 0.25) * step(0.0, h);
+	}
+	if (h > 0.0) {
+		vec2 uv = dir.xz / (h + 0.1) * 1.4;
+		float n = fbm(uv + vec2(3.7, 1.3));
+		float c = smoothstep(cloud_cover, cloud_cover + 0.28, n);
+		c *= smoothstep(0.0, 0.12, h);
+		float shade = smoothstep(cloud_cover, cloud_cover + 0.45, fbm(uv * 1.3 + vec2(0.4, 0.2)));
+		vec3 cloud = mix(vec3(0.97, 0.97, 0.98), vec3(0.68, 0.72, 0.8), shade * 0.8);
+		cloud += vec3(1.0, 0.92, 0.75) * pow(sun_amount, 6.0) * 0.35;
+		col = mix(col, cloud, c * 0.92);
+	}
+	COLOR = pow(col, vec3(2.2));  // los colores de arriba están en sRGB
+}
+"""
+	return sh
 
 
 func _noise_texture(colors: Array[Color], freq: float, seed_value: int, size := 1024) -> NoiseTexture2D:
@@ -122,34 +206,82 @@ func _normal_texture(freq: float, seed_value: int) -> NoiseTexture2D:
 	return tex
 
 
+## Color del suelo según el lugar: pasto con manchas, pasto seco en lo alto y roca en las laderas.
+func _ground_color(x: float, z: float, h: float, up: float) -> Color:
+	var patch := _noise.get_noise_2d(x * 2.5 + 900.0, z * 2.5) * 0.5 + 0.5
+	var grass := Color(0.24, 0.4, 0.14).lerp(Color(0.33, 0.48, 0.19), patch)
+	var dry := _noise.get_noise_2d(x * 1.3 - 300.0, z * 1.3 + 70.0)
+	grass = grass.lerp(Color(0.5, 0.5, 0.27), smoothstep(0.15, 0.55, dry) * 0.7)
+	grass = grass.lerp(Color(0.42, 0.44, 0.25), smoothstep(22.0, 45.0, h))
+	var rock := Color(0.44, 0.42, 0.39).lerp(Color(0.36, 0.34, 0.31), patch)
+	var col := grass.lerp(rock, smoothstep(0.9, 0.78, up))
+	# Tierra pisada alrededor del despegue
+	col = col.lerp(Color(0.42, 0.4, 0.3), (1.0 - smoothstep(2.5, 6.0, Vector2(x, z).length())) * 0.6)
+	return col
+
+
 func _build_terrain() -> void:
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var n := CELLS + 1
 	var step := SIZE / CELLS
 	var half := SIZE / 2.0
+	var heights := PackedFloat32Array()
+	heights.resize(n * n)
+	for zi in n:
+		for xi in n:
+			heights[zi * n + xi] = height_at(-half + xi * step, -half + zi * step)
+
+	var verts := PackedVector3Array()
+	var normals := PackedVector3Array()
+	var colors := PackedColorArray()
+	var uvs := PackedVector2Array()
+	verts.resize(n * n)
+	normals.resize(n * n)
+	colors.resize(n * n)
+	uvs.resize(n * n)
+	for zi in n:
+		for xi in n:
+			var i := zi * n + xi
+			var x := -half + xi * step
+			var z := -half + zi * step
+			var h := heights[i]
+			var hl := heights[zi * n + maxi(xi - 1, 0)]
+			var hr := heights[zi * n + mini(xi + 1, CELLS)]
+			var hd := heights[maxi(zi - 1, 0) * n + xi]
+			var hu := heights[mini(zi + 1, CELLS) * n + xi]
+			var nrm := Vector3(hl - hr, 2.0 * step, hd - hu).normalized()
+			verts[i] = Vector3(x, h, z)
+			normals[i] = nrm
+			colors[i] = _ground_color(x, z, h, nrm.y)
+			uvs[i] = Vector2(x, z) / 9.0
+
+	var indices := PackedInt32Array()
 	for zi in CELLS:
 		for xi in CELLS:
-			var x0 := -half + xi * step
-			var z0 := -half + zi * step
-			var x1 := x0 + step
-			var z1 := z0 + step
-			var a := Vector3(x0, height_at(x0, z0), z0)
-			var b := Vector3(x1, height_at(x1, z0), z0)
-			var c := Vector3(x1, height_at(x1, z1), z1)
-			var d := Vector3(x0, height_at(x0, z1), z1)
-			for v: Vector3 in [a, b, c, a, c, d]:
-				st.set_uv(Vector2(v.x, v.z) / 48.0)
-				st.add_vertex(v)
-	st.index()
-	st.generate_normals()
-	var mesh := st.commit()
+			var a := zi * n + xi
+			var b := a + 1
+			var d := a + n
+			var c := d + 1
+			indices.append_array([a, b, c, a, c, d])
+
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_NORMAL] = normals
+	arrays[Mesh.ARRAY_COLOR] = colors
+	arrays[Mesh.ARRAY_TEX_UV] = uvs
+	arrays[Mesh.ARRAY_INDEX] = indices
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 
 	var mat := StandardMaterial3D.new()
+	mat.vertex_color_use_as_albedo = true
+	mat.vertex_color_is_srgb = true
+	# Textura de detalle en grises: da grano al pasto sin cambiar su color
 	mat.albedo_texture = _noise_texture(
-		[Color(0.22, 0.36, 0.14), Color(0.3, 0.46, 0.18), Color(0.38, 0.52, 0.22), Color(0.5, 0.55, 0.3)], 0.012, 7)
+		[Color(0.72, 0.72, 0.72), Color(0.9, 0.9, 0.9), Color(1, 1, 1), Color(0.82, 0.82, 0.82)], 0.03, 7, 512)
 	mat.normal_enabled = true
 	mat.normal_texture = _normal_texture(0.06, 9)
-	mat.normal_scale = 0.6
+	mat.normal_scale = 0.5
 	mat.roughness = 0.95
 	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 
@@ -158,6 +290,64 @@ func _build_terrain() -> void:
 	var mi := MeshInstance3D.new()
 	mi.mesh = mesh
 	mi.material_override = mat
+	body.add_child(mi)
+	var cs := CollisionShape3D.new()
+	cs.shape = mesh.create_trimesh_shape()
+	body.add_child(cs)
+
+
+## Cordillera alrededor del mapa: tapa el borde del terreno y da profundidad con la neblina.
+func _build_mountains() -> void:
+	const SEG := 96
+	const RINGS := 7
+	const R0 := 470.0
+	const R1 := 980.0
+	var verts := PackedVector3Array()
+	var colors := PackedColorArray()
+	var m := FastNoiseLite.new()
+	m.seed = 99
+	m.frequency = 0.9
+	m.fractal_octaves = 3
+	for ri in RINGS:
+		var t := float(ri) / float(RINGS - 1)
+		var r := lerpf(R0, R1, t)
+		for si in SEG + 1:
+			var ang := TAU * float(si % SEG) / float(SEG)
+			var dir := Vector2(cos(ang), sin(ang))
+			var peak := 70.0 + 150.0 * (m.get_noise_2d(dir.x * 1.5, dir.y * 1.5) * 0.5 + 0.5)
+			var rough := m.get_noise_2d(dir.x * 6.0 + t * 3.0, dir.y * 6.0) * 0.25
+			var prof := sin(clampf(t * 1.25, 0.0, 1.0) * PI * 0.5)  # sube rápido y luego se mantiene
+			var y := -6.0 + peak * prof * (1.0 + rough)
+			verts.append(Vector3(dir.x * r, y, dir.y * r))
+			var col := Color(0.2, 0.3, 0.16).lerp(Color(0.38, 0.38, 0.36), smoothstep(60.0, 140.0, y))
+			col = col.lerp(Color(0.93, 0.94, 0.97), smoothstep(175.0, 205.0, y))
+			colors.append(col)
+	var indices := PackedInt32Array()
+	for ri in RINGS - 1:
+		for si in SEG:
+			var a := ri * (SEG + 1) + si
+			var b := a + 1
+			var d := a + SEG + 1
+			var c := d + 1
+			indices.append_array([a, d, c, a, c, b])
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for i in indices:
+		st.set_color(colors[i])
+		st.add_vertex(verts[i])
+	st.index()
+	st.generate_normals()
+	var mesh := st.commit()
+	var mat := StandardMaterial3D.new()
+	mat.vertex_color_use_as_albedo = true
+	mat.vertex_color_is_srgb = true
+	mat.roughness = 1.0
+	var body := StaticBody3D.new()
+	add_child(body)
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	mi.material_override = mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	body.add_child(mi)
 	var cs := CollisionShape3D.new()
 	cs.shape = mesh.create_trimesh_shape()
@@ -231,6 +421,9 @@ func _free_spot(pos: Vector3, min_dist: float) -> bool:
 		return false
 	if Vector2(pos.x - POND.x, pos.z - POND.z).length() < POND_RADIUS + 4.0:
 		return false
+	for r in RESERVED:
+		if Vector2(pos.x - r.x, pos.z - r.y).length() < r.z:
+			return false
 	return true
 
 
@@ -387,6 +580,48 @@ func _build_houses() -> void:
 		cs.position = Vector3(0, 1.1, 0)
 		house.add_child(cs)
 		placed += 1
+
+
+## Arbustos y rocas sueltas (sin colisión: son bajos y casi no cuestan al dibujar).
+func _build_bushes_and_rocks() -> void:
+	var bush := SphereMesh.new()
+	bush.radius = 1.0
+	bush.height = 1.4
+	bush.radial_segments = 8
+	bush.rings = 4
+	var rock := SphereMesh.new()
+	rock.radius = 1.0
+	rock.height = 1.2
+	rock.radial_segments = 6
+	rock.rings = 3
+	var mat := StandardMaterial3D.new()
+	mat.vertex_color_use_as_albedo = true
+	mat.vertex_color_is_srgb = true
+	mat.roughness = 0.95
+	var bush_t: Array[Transform3D] = []
+	var bush_c: Array[Color] = []
+	var rock_t: Array[Transform3D] = []
+	var rock_c: Array[Color] = []
+	var tries := 0
+	while (bush_t.size() < 320 or rock_t.size() < 140) and tries < 6000:
+		tries += 1
+		var pos := Vector3(_rng.randf_range(-300, 300), 0, _rng.randf_range(-300, 300))
+		if not _free_spot(pos, 9.0):
+			continue
+		pos.y = height_at(pos.x, pos.z)
+		var rot := Basis(Vector3.UP, _rng.randf() * TAU)
+		if bush_t.size() < 320 and _rng.randf() < 0.7:
+			var s := _rng.randf_range(0.5, 1.2)
+			bush_t.append(Transform3D(rot.scaled(Vector3(s * 1.3, s, s * 1.1)), pos + Vector3(0, 0.25 * s, 0)))
+			bush_c.append(Color(0.17 + _rng.randf() * 0.08, 0.3 + _rng.randf() * 0.1, 0.12))
+		elif rock_t.size() < 140:
+			var s2 := _rng.randf_range(0.25, 1.1)
+			rot = rot * Basis(Vector3.RIGHT, _rng.randf_range(-0.4, 0.4))
+			rock_t.append(Transform3D(rot.scaled(Vector3(s2 * 1.4, s2 * 0.8, s2)), pos + Vector3(0, 0.1 * s2, 0)))
+			var g := 0.38 + _rng.randf() * 0.15
+			rock_c.append(Color(g, g * 0.97, g * 0.92))
+	_multimesh(bush, mat, bush_t, bush_c)
+	_multimesh(rock, mat, rock_t, rock_c)
 
 
 func _build_poles() -> void:
