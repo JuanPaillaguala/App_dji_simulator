@@ -180,13 +180,15 @@ async function start() {
     globe: false, baseLayer: false, baseLayerPicker: false, geocoder: false, homeButton: false,
     sceneModePicker: false, navigationHelpButton: false, animation: false, timeline: false,
     fullscreenButton: false, infoBox: false, selectionIndicator: false, requestRenderMode: false,
+    useBrowserRecommendedResolution: false,  // resolución real de la pantalla: imagen más nítida
   });
+  viewer.resolutionScale = Math.min(1, 2 / (window.devicePixelRatio || 1));
   viewer.scene.screenSpaceCameraController.enableInputs = false;  // la cámara la mueve el dron
   viewer.scene.skyAtmosphere.show = true;
   viewer.scene.postProcessStages.fxaa.enabled = true;
   try {
     tileset = await Cesium.createGooglePhotorealistic3DTileset({ onlyUsingWithGoogleGeocoder: true });
-    tileset.maximumScreenSpaceError = 20;  // un poco menos de detalle lejano: más fluido en el teléfono
+    tileset.maximumScreenSpaceError = 8;  // más detalle (con 20 se veía borroso)
     viewer.scene.primitives.add(tileset);
   } catch (e) {
     $("top").textContent = "No se pudo abrir Google 3D: revisa la clave de Cesium ion";

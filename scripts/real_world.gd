@@ -277,10 +277,19 @@ func _build_far_terrain() -> void:
 	# Suelo sólido también fuera de la zona detallada (por si el dron se aleja mucho)
 	var body := StaticBody3D.new()
 	add_child(body)
+	# Dentro de la zona detallada este suelo grueso se hunde: sus cuadros de 400 m quedarían
+	# por encima de la playa y el mar, como una pared invisible
+	var hs_col := hs.duplicate()
+	for zi in n:
+		for xi in n:
+			var x := -half + xi * _far_step
+			var z := -half + zi * _far_step
+			if absf(x) < near_half - 1.0 and absf(z) < near_half - 1.0:
+				hs_col[zi * n + xi] = -60.0
 	var hm := HeightMapShape3D.new()
 	hm.map_width = n
 	hm.map_depth = n
-	hm.map_data = hs
+	hm.map_data = hs_col
 	var cs := CollisionShape3D.new()
 	cs.shape = hm
 	cs.scale = Vector3(_far_step, 1.0, _far_step)
@@ -401,7 +410,7 @@ func _build_buildings(list: Array) -> void:
 		if poly.size() < 3:
 			continue
 		# Deja libre el punto de despegue
-		var near_home := false
+		var near_home := Geometry2D.is_point_in_polygon(home2, poly)
 		for q in poly:
 			if q.distance_to(home2) < 12.0:
 				near_home = true
@@ -454,10 +463,12 @@ func _build_buildings(list: Array) -> void:
 	wall_mat.vertex_color_is_srgb = true
 	wall_mat.albedo_texture = _wall_texture()
 	wall_mat.roughness = 0.85
+	wall_mat.cull_mode = BaseMaterial3D.CULL_DISABLED  # paredes visibles por los dos lados
 	var roof_mat := StandardMaterial3D.new()
 	roof_mat.vertex_color_use_as_albedo = true
 	roof_mat.vertex_color_is_srgb = true
 	roof_mat.roughness = 0.7
+	roof_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	var wall_mesh := walls.commit()
 	var roof_mesh := roofs.commit()
 	for pair in [[wall_mesh, wall_mat], [roof_mesh, roof_mat]]:
