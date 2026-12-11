@@ -33,6 +33,7 @@ public class Rcn1cPlugin extends GodotPlugin implements Rcn1cUsbReader.Listener,
     private volatile long lastFrameNs = 0L;
     private volatile String status = "Sin conectar";
     private int requestedFor = -1;
+    private EarthView earth;
 
     public Rcn1cPlugin(Godot godot) {
         super(godot);
@@ -225,6 +226,36 @@ public class Rcn1cPlugin extends GodotPlugin implements Rcn1cUsbReader.Listener,
     @Override
     public void onStopped(String reason) {
         status = "Desconectado: " + reason;
+    }
+
+    // ------------------------------------------------------------ modo Google Earth
+
+    private EarthView earth() {
+        if (earth == null && getActivity() != null) earth = new EarthView(getActivity());
+        return earth;
+    }
+
+    /** Abre la vista web con los modelos 3D de Google. place: costanera, pelluco o valle_volcanes. */
+    @UsedByGodot
+    public void openEarth(String token, String place, String mode) {
+        EarthView e = earth();
+        if (e != null) e.show(token, place, mode);
+    }
+
+    @UsedByGodot
+    public void closeEarth() {
+        if (earth != null) earth.close();
+    }
+
+    @UsedByGodot
+    public boolean isEarthOpen() {
+        return earth != null && earth.isOpen();
+    }
+
+    /** Palancas ya procesadas por la app, en JSON: {t, y, p, r, g, mode, tk, cam}. */
+    @UsedByGodot
+    public void setEarthInput(String json) {
+        if (earth != null) earth.setInput(json);
     }
 
     @Override
