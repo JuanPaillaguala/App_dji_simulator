@@ -34,7 +34,7 @@ func _ready() -> void:
 	_noise.frequency = 0.004
 	_noise.fractal_octaves = 4
 	_rng.seed = 4242
-	_build_environment()
+	build_environment(self)
 	_build_terrain()
 	_build_mountains()
 	_build_road_and_pond()
@@ -60,7 +60,8 @@ func height_at(x: float, z: float) -> float:
 	return h
 
 
-func _build_environment() -> void:
+## Cielo, niebla y sol. También lo usan los escenarios reales (con menos niebla para ver los volcanes).
+static func build_environment(parent: Node, fog_density := 0.0011) -> void:
 	var env := Environment.new()
 	var sky_mat := ShaderMaterial.new()
 	sky_mat.shader = _sky_shader()
@@ -79,14 +80,14 @@ func _build_environment() -> void:
 	env.glow_bloom = 0.05
 	env.fog_enabled = true
 	env.fog_light_color = Color(0.7, 0.78, 0.88)
-	env.fog_density = 0.0011
+	env.fog_density = fog_density
 	env.fog_aerial_perspective = 0.6
 	env.adjustment_enabled = true
 	env.adjustment_saturation = 1.08
 	env.adjustment_contrast = 1.04
 	var world_env := WorldEnvironment.new()
 	world_env.environment = env
-	add_child(world_env)
+	parent.add_child(world_env)
 
 	var sun := DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-42, 38, 0)
@@ -96,12 +97,12 @@ func _build_environment() -> void:
 	sun.shadow_blur = 1.5
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 	sun.directional_shadow_max_distance = 90.0
-	add_child(sun)
+	parent.add_child(sun)
 
 
 ## Cielo propio: degradado, sol con halo y nubes (ruido proyectado sobre una bóveda).
 ## No usa TIME, así la luz ambiente se calcula una sola vez y no cuesta en el teléfono.
-func _sky_shader() -> Shader:
+static func _sky_shader() -> Shader:
 	var sh := Shader.new()
 	sh.code = """
 shader_type sky;

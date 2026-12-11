@@ -34,6 +34,8 @@ const ORBIT_MIN_ALT := 4.0
 const ORBIT_AIM := 35.0  # grados que puede desviarse la cámara de la torre
 
 var world: Node3D
+## false en los escenarios reales: ahí no se arman las pistas.
+var build_tracks := true
 var drone: CharacterBody3D
 var exercise := "free"
 var records := {}
@@ -68,10 +70,11 @@ func _ready() -> void:
 	_mat_next = _mat(Color(0.2, 1.0, 0.35), true)
 	_mat_done = _mat(Color(0.45, 0.47, 0.5))
 	_load_records()
-	_build_rings()
-	_build_slalom()
-	_build_pads()
-	_build_tower()
+	if build_tracks:
+		_build_rings()
+		_build_slalom()
+		_build_pads()
+		_build_tower()
 	_build_beacon()
 	start("free")
 
@@ -366,7 +369,8 @@ func _refresh_visuals() -> void:
 			mesh.material_override = _mat_next
 		else:
 			mesh.material_override = _mat_idle
-	_orbit_guide.visible = exercise == "orbit"
+	if _orbit_guide:
+		_orbit_guide.visible = exercise == "orbit"
 	var target = current_target()
 	_beacon.visible = target != null and not _done
 	if target != null:
