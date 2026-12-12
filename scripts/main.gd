@@ -27,10 +27,6 @@ var audio: Node
 var chase_cam: Camera3D
 var pilot_cam: Camera3D
 var cam_index := 0
-# Modo Google Earth (vista web encima del juego)
-var _earth := false
-var _earth_tk := 0
-var _earth_cam := 0
 var _reset_timer := 0.0
 
 # Repetición: últimos 30 s de vuelo, guardados 30 veces por segundo
@@ -125,8 +121,6 @@ func _ready() -> void:
 		else:
 			drone.call("takeoff_or_land"))
 	input_mgr.connect("rc_camera", _next_camera)
-	input_mgr.connect("rc_takeoff_land", func() -> void: _earth_tk += 1)
-	input_mgr.connect("rc_camera", func() -> void: _earth_cam += 1)
 	input_mgr.connect("rc_mode", func(m: String) -> void:
 		drone.call("set_mode", m)
 		hud.call("set_mode", m)
@@ -146,7 +140,6 @@ func _ready() -> void:
 	add_child(menu)
 	hud.connect("menu_pressed", func() -> void: menu.call("open"))
 	menu.connect("exercise_chosen", _start_exercise)
-	menu.connect("earth_requested", _open_earth)
 	updater.connect("update_available", func(v: String) -> void:
 		hud.call("show_message", "Hay una versión nueva (%s): ábrela en Menú" % v, 4.0))
 	updater.call("check", false)
@@ -183,32 +176,6 @@ func _reset() -> void:
 	drone.call("reset_to", HOME, 0.0)
 	chase_cam.global_position = HOME + Vector3(0, 1.0, 2.5)
 	training.call("restart")
-
-
-func _open_earth(place: String) -> void:
-	if not Engine.has_singleton("Rcn1c"):
-		hud.call("show_message", "El modo Google Earth funciona solo en el teléfono", 3.0)
-		return
-	Engine.get_singleton("Rcn1c").call("openEarth", Menu.earth_token(), place, str(drone.get("mode")))
-	_earth = true
-	# Mientras tanto el juego no dibuja ni simula: todo el teléfono para Google 3D
-	drone.set_physics_process(false)
-	get_viewport().disable_3d = true
-	hud.visible = false
-
-
-func _earth_frame() -> void:
-	var rc: Object = Engine.get_singleton("Rcn1c")
-	if not bool(rc.call("isEarthOpen")):
-		_earth = false
-		drone.set_physics_process(true)
-		get_viewport().disable_3d = false
-		hud.visible = true
-		return
-	rc.call("setEarthInput", JSON.stringify({
-		"t": input_mgr.get("throttle"), "y": input_mgr.get("yaw"), "p": input_mgr.get("pitch"),
-		"r": input_mgr.get("roll"), "g": input_mgr.get("gimbal"), "mode": str(drone.get("mode")),
-		"tk": _earth_tk, "cam": _earth_cam}))
 
 
 func _start_exercise(ex: String) -> void:
@@ -335,9 +302,6 @@ func _status_text() -> Array:
 
 
 func _process(delta: float) -> void:
-	if _earth:
-		_earth_frame()
-		return
 	if _replaying:
 		_play_replay(delta)
 	else:

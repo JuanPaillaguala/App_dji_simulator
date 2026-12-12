@@ -3,11 +3,8 @@ extends CanvasLayer
 ## Pausa el vuelo mientras está abierto.
 
 signal exercise_chosen(exercise: String)
-## Abrir el modo Google Earth en un lugar (costanera, pelluco o valle_volcanes).
-signal earth_requested(place: String)
 
 const SCENE_FILE := "user://escenario.cfg"
-const EARTH_FILE := "user://cesium.cfg"
 const SCENES := [["parque", "Parque (pruebas)"], ["costanera", "Costanera"], ["pelluco", "Pelluco"], ["valle_volcanes", "Valle Volcanes"]]
 
 const Training := preload("res://scripts/training.gd")
@@ -90,41 +87,6 @@ func _ready() -> void:
 	if credits != "":
 		_label(credits, 16, box, true)
 
-	# Modo Google Earth
-	_label("Modo Google Earth (beta)", 30, box)
-	_label("Vuela sobre los modelos 3D de Google de Puerto Montt. Necesita internet y tu clave gratuita de Cesium ion: en cesium.com/ion entra a «Access Tokens», copia «Default» y pégala aquí. La clave queda guardada solo en este teléfono.", 20, box, true)
-	var tok_row := HBoxContainer.new()
-	tok_row.add_theme_constant_override("separation", 12)
-	box.add_child(tok_row)
-	var tok := LineEdit.new()
-	tok.placeholder_text = "Clave de Cesium ion"
-	tok.secret = true
-	tok.text = earth_token()
-	tok.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	tok.custom_minimum_size = Vector2(0, 64)
-	tok.add_theme_font_size_override("font_size", 22)
-	tok_row.add_child(tok)
-	var tok_save := _button("Guardar clave", tok_row)
-	var tok_status := _label("Clave guardada" if earth_token() != "" else "Sin clave", 20, box)
-	tok_save.pressed.connect(func() -> void:
-		var cfg := ConfigFile.new()
-		cfg.set_value("cesium", "token", tok.text.strip_edges())
-		cfg.save(EARTH_FILE)
-		tok_status.text = "Clave guardada" if tok.text.strip_edges() != "" else "Sin clave")
-	var earth_row := HFlowContainer.new()
-	earth_row.add_theme_constant_override("h_separation", 12)
-	earth_row.add_theme_constant_override("v_separation", 12)
-	box.add_child(earth_row)
-	for sc: Array in SCENES.slice(1):
-		var eb := _button("Google Earth: " + str(sc[1]), earth_row)
-		eb.custom_minimum_size = Vector2(300, 68)
-		var pid: String = sc[0]
-		eb.pressed.connect(func() -> void:
-			if earth_token() == "":
-				tok_status.text = "Primero pega y guarda la clave de Cesium ion"
-				return
-			close_menu()
-			earth_requested.emit(pid))
 
 	# Pruebas de vuelo
 	if scene_id != "parque":
@@ -268,13 +230,6 @@ func _button(text: String, parent: Control) -> Button:
 	b.add_theme_font_size_override("font_size", 24)
 	parent.add_child(b)
 	return b
-
-
-static func earth_token() -> String:
-	var cfg := ConfigFile.new()
-	if cfg.load(EARTH_FILE) != OK:
-		return ""
-	return str(cfg.get_value("cesium", "token", ""))
 
 
 static func saved_scene() -> String:

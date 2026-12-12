@@ -13,11 +13,14 @@ const SCENES := {
 const DIR := "res://escenarios/"
 const TREE_CHANCE := 0.4  # parte de cada cuadro de bosque de 10 m que lleva un árbol
 const CHUNK := 300.0  # m de lado de cada grupo de árboles (para dejar de dibujar los lejanos)
-const WALL_COLORS: Array[Color] = [  # casas de colores, como las de madera del sur
-	Color(0.93, 0.9, 0.82), Color(0.85, 0.35, 0.3), Color(0.95, 0.78, 0.4), Color(0.45, 0.6, 0.75),
-	Color(0.6, 0.75, 0.55), Color(0.88, 0.88, 0.88), Color(0.75, 0.6, 0.5), Color(0.55, 0.55, 0.6)]
-const ROOF_COLORS: Array[Color] = [
-	Color(0.35, 0.36, 0.38), Color(0.55, 0.25, 0.2), Color(0.45, 0.47, 0.5), Color(0.3, 0.32, 0.3)]
+# Colores de fachada del sur de Chile, apagados como se ven con la luz real
+const WALL_COLORS: Array[Color] = [
+	Color(0.9, 0.88, 0.82), Color(0.86, 0.83, 0.74), Color(0.82, 0.76, 0.6), Color(0.72, 0.74, 0.74),
+	Color(0.62, 0.7, 0.74), Color(0.7, 0.42, 0.36), Color(0.64, 0.7, 0.58), Color(0.6, 0.5, 0.4),
+	Color(0.84, 0.72, 0.5), Color(0.92, 0.92, 0.9)]
+const ROOF_COLORS: Array[Color] = [  # zinc gris, rojo óxido, gris oscuro, azul zinc
+	Color(0.45, 0.46, 0.47), Color(0.5, 0.24, 0.2), Color(0.3, 0.31, 0.32), Color(0.35, 0.4, 0.46)]
+const ROOF_PITCH := 0.55  # tangente de la inclinación del techo (unos 29°)
 
 var scene_id := "costanera"
 var title := ""
@@ -34,6 +37,8 @@ var _far_n := 0
 var _far_size := 0.0
 var _far_step := 0.0
 var _rng := RandomNumberGenerator.new()
+## Foto satelital de la zona (también da el color de los techos).
+var _photo: Image
 
 
 func _ready() -> void:
@@ -105,26 +110,113 @@ shader_type spatial;
 render_mode cull_back;
 
 uniform sampler2D photo : source_color, filter_linear_mipmap_anisotropic, repeat_disable;
+// Cobertura del suelo suavizada: r = pasto, g = ciudad, b = bosque, a = arena o roca
+uniform sampler2D cover : filter_linear, repeat_disable;
+uniform sampler2D grass_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D paving_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D forest_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D sand_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D detail : filter_linear_mipmap_anisotropic, repeat_enable;
 uniform float size = 2400.0;
 varying vec3 wpos;
+varying vec3 wnrm;
 
 void vertex() {
 	wpos = VERTEX;
+	wnrm = NORMAL;
 }
 
 void fragment() {
 	vec2 uv = wpos.xz / size + 0.5;
-	vec3 col = texture(photo, uv).rgb;
-	// Grano de cerca para que no se vea borroso al volar bajo
-	float d1 = texture(detail, wpos.xz / 7.0).r;
-	float d2 = texture(detail, wpos.xz / 31.0 + 0.37).r;
-	col *= mix(0.78, 1.12, d1) * mix(0.9, 1.08, d2);
-	ALBEDO = col * 0.82;
+	vec3 pcol = texture(photo, uv).rgb;
+	vec4 w = texture(cover, uv);
+	float total = max(w.r + w.g + w.b + w.a, 0.001);
+	w /= total;
+	// Material de cada tipo de suelo, repetido cada pocos metros
+	vec3 grass = texture(grass_tex, wpos.xz / 6.0).rgb;
+	vec3 paving = texture(paving_tex, wpos.xz / 4.0).rgb;
+	vec3 forest = texture(forest_tex, wpos.xz / 8.0).rgb;
+	vec3 sand = texture(sand_tex, wpos.xz / 5.0).rgb;
+	vec3 mat = grass * w.r + paving * w.g + forest * w.b + sand * w.a;
+	// La foto da el color de cada lugar (campos, manchas, plazas); el material da la textura de cerca
+	float pl = dot(pcol, vec3(0.333));
+	float ml = max(dot(mat, vec3(0.333)), 0.01);
+	vec3 col = mix(mat * (0.75 + 0.6 * pl / ml * 0.5), pcol, 0.45);
+	// Laderas empinadas: tierra y roca
+	float steep = 1.0 - smoothstep(0.72, 0.9, normalize(wnrm).y);
+	col = mix(col, vec3(0.33, 0.29, 0.24) * (0.8 + 0.4 * texture(detail, wpos.xz / 9.0).r), steep * 0.7);
+	// Variación grande para que no se note la repetición
+	col *= mix(0.88, 1.08, texture(detail, wpos.xz / 53.0 + 0.37).r);
+	ALBEDO = col * 0.9;
 	ROUGHNESS = 0.95;
 }
 """
 	return sh
+
+
+## Textura de suelo hecha con ruido: dos colores y algo de grano.
+func _ground_texture(a: Color, b: Color, freq: float, seed_value: int, specks := 0.0, speck_col := Color.BLACK) -> ImageTexture:
+	var nz := FastNoiseLite.new()
+	nz.seed = seed_value
+	nz.frequency = freq
+	nz.fractal_octaves = 4
+	var fine := FastNoiseLite.new()
+	fine.seed = seed_value + 1
+	fine.frequency = freq * 6.0
+	const N := 128
+	var img := Image.create_empty(N, N, false, Image.FORMAT_RGB8)
+	for y in N:
+		for x in N:
+			# Ruido que se repite sin costura (mezcla de 4 esquinas)
+			var fx := x / float(N)
+			var fy := y / float(N)
+			var v := (nz.get_noise_2d(x, y) * (1 - fx) * (1 - fy) + nz.get_noise_2d(x - N, y) * fx * (1 - fy)
+				+ nz.get_noise_2d(x, y - N) * (1 - fx) * fy + nz.get_noise_2d(x - N, y - N) * fx * fy)
+			var g := (fine.get_noise_2d(x, y) * (1 - fx) * (1 - fy) + fine.get_noise_2d(x - N, y) * fx * (1 - fy)
+				+ fine.get_noise_2d(x, y - N) * (1 - fx) * fy + fine.get_noise_2d(x - N, y - N) * fx * fy)
+			var c := a.lerp(b, clampf(v * 0.9 + 0.5, 0.0, 1.0))
+			c = c.darkened(0.12 * maxf(0.0, -g)).lightened(0.08 * maxf(0.0, g))
+			if specks > 0.0 and g > 1.0 - specks:
+				c = c.lerp(speck_col, 0.5)
+			img.set_pixel(x, y, c)
+	img.generate_mipmaps()
+	return ImageTexture.create_from_image(img)
+
+
+## Baldosas de vereda y asfalto: gris con juntas suaves.
+func _paving_texture() -> ImageTexture:
+	var tex := _ground_texture(Color(0.5, 0.5, 0.48), Color(0.62, 0.61, 0.58), 0.04, 41)
+	var img := tex.get_image()
+	img.decompress()
+	img.clear_mipmaps()
+	for i in 128:
+		for j in [0, 64]:
+			img.set_pixel(i, j, img.get_pixel(i, j).darkened(0.18))
+			img.set_pixel(j, i, img.get_pixel(j, i).darkened(0.18))
+	img.generate_mipmaps()
+	return ImageTexture.create_from_image(img)
+
+
+## Mapa de cobertura como pesos suaves (pasto, ciudad, bosque, arena) para el suelo.
+func _cover_texture() -> ImageTexture:
+	var cls := FileAccess.get_file_as_bytes(DIR + scene_id + "/suelo.dat")
+	var n := int(sqrt(float(cls.size())))
+	var img := Image.create_empty(n, n, false, Image.FORMAT_RGBA8)
+	for z in n:
+		for x in n:
+			var c := cls[z * n + x]
+			var w := Color(1, 0, 0, 0)  # pasto, cultivos, matorral
+			match c:
+				10:
+					w = Color(0, 0, 1, 0)
+				50:
+					w = Color(0.5, 0.5, 0, 0)  # ciudad: veredas y patios con pasto
+				60, 70, 80:
+					w = Color(0, 0, 0, 1)  # suelo desnudo, playa
+				90, 95:
+					w = Color(0.6, 0, 0.4, 0)
+			img.set_pixel(x, z, w)
+	return ImageTexture.create_from_image(img)
 
 
 func _build_near_terrain() -> void:
@@ -169,9 +261,15 @@ func _build_near_terrain() -> void:
 	var img := Image.new()
 	img.load_jpg_from_buffer(FileAccess.get_file_as_bytes(DIR + scene_id + "/foto.dat"))
 	img.generate_mipmaps()
+	_photo = img
 	var mat := ShaderMaterial.new()
 	mat.shader = _terrain_shader()
 	mat.set_shader_parameter("photo", ImageTexture.create_from_image(img))
+	mat.set_shader_parameter("cover", _cover_texture())
+	mat.set_shader_parameter("grass_tex", _ground_texture(Color(0.2, 0.33, 0.11), Color(0.36, 0.47, 0.18), 0.03, 21, 0.08, Color(0.55, 0.55, 0.3)))
+	mat.set_shader_parameter("paving_tex", _paving_texture())
+	mat.set_shader_parameter("forest_tex", _ground_texture(Color(0.12, 0.16, 0.08), Color(0.25, 0.22, 0.13), 0.04, 31, 0.1, Color(0.35, 0.28, 0.18)))
+	mat.set_shader_parameter("sand_tex", _ground_texture(Color(0.55, 0.5, 0.42), Color(0.66, 0.62, 0.53), 0.05, 51, 0.15, Color(0.4, 0.38, 0.35)))
 	mat.set_shader_parameter("detail", _detail_texture())
 	mat.set_shader_parameter("size", _near_size)
 
@@ -325,11 +423,42 @@ func _far_color(c: int, h: float, up: float) -> Color:
 func _build_water() -> void:
 	var plane := PlaneMesh.new()
 	plane.size = Vector2(_far_size, _far_size)
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(0.06, 0.16, 0.2)
-	mat.metallic = 0.3
-	mat.roughness = 0.12
-	mat.metallic_specular = 0.8
+	var sh := Shader.new()
+	sh.code = """
+shader_type spatial;
+render_mode cull_disabled;
+uniform sampler2D waves : hint_normal, filter_linear_mipmap, repeat_enable;
+varying vec3 wpos;
+void vertex() {
+	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+}
+void fragment() {
+	// Dos capas de olas que se mueven en direcciones distintas
+	vec2 uv = wpos.xz;
+	vec3 n1 = texture(waves, uv / 23.0 + TIME * vec2(0.012, 0.007)).rgb;
+	vec3 n2 = texture(waves, uv / 9.0 + TIME * vec2(-0.01, 0.016)).rgb;
+	NORMAL_MAP = normalize(mix(n1, n2, 0.5));
+	NORMAL_MAP_DEPTH = 0.6;
+	float far = smoothstep(200.0, 4000.0, length(VERTEX));
+	ALBEDO = mix(vec3(0.04, 0.12, 0.13), vec3(0.08, 0.16, 0.2), far);
+	ROUGHNESS = 0.08;
+	SPECULAR = 0.6;
+}
+"""
+	var nz := FastNoiseLite.new()
+	nz.frequency = 0.04
+	nz.fractal_octaves = 3
+	var tex := NoiseTexture2D.new()
+	tex.width = 256
+	tex.height = 256
+	tex.seamless = true
+	tex.as_normal_map = true
+	tex.bump_strength = 3.0
+	tex.generate_mipmaps = true
+	tex.noise = nz
+	var mat := ShaderMaterial.new()
+	mat.shader = sh
+	mat.set_shader_parameter("waves", tex)
 	var mi := MeshInstance3D.new()
 	mi.mesh = plane
 	mi.material_override = mat
@@ -384,21 +513,111 @@ func _build_roads(roads: Array) -> void:
 	add_child(mi)
 
 
-func _wall_texture() -> ImageTexture:
-	# Blanco con ventanas oscuras: el color de cada casa va en el color de los vértices.
-	# 64 x 64 px = 4 m de ancho x 3 m de alto (un piso)
+## Fachada de departamentos: ventanas en grilla. 64 x 64 px = 4 m de ancho x 3 m (un piso).
+func _block_texture() -> ImageTexture:
 	var img := Image.create_empty(64, 64, true, Image.FORMAT_RGB8)
 	img.fill(Color.WHITE)
-	var glass := Color(0.42, 0.47, 0.52)
-	img.fill_rect(Rect2i(12, 20, 12, 16), glass)
-	img.fill_rect(Rect2i(40, 20, 12, 16), glass)
+	var glass := Color(0.36, 0.42, 0.48)
+	var frame := Color(0.8, 0.8, 0.8)
+	for wx in [8, 38]:
+		img.fill_rect(Rect2i(wx - 1, 17, 20, 24), frame)
+		img.fill_rect(Rect2i(wx, 18, 18, 22), glass)
+	img.fill_rect(Rect2i(0, 60, 64, 4), Color(0.85, 0.85, 0.85))  # línea de losa
 	img.generate_mipmaps()
 	return ImageTexture.create_from_image(img)
 
 
+## Fachada de casa: tablas de madera horizontales (tinglado) y una ventana con marco blanco.
+## 64 x 64 px = 3,5 m x 2,6 m. La columna izquierda (u < 0,25) no tiene ventana: se usa en los frontones.
+func _house_texture() -> ImageTexture:
+	var img := Image.create_empty(64, 64, true, Image.FORMAT_RGB8)
+	img.fill(Color.WHITE)
+	for y in range(0, 64, 5):
+		img.fill_rect(Rect2i(0, y, 64, 1), Color(0.78, 0.78, 0.78))
+		img.fill_rect(Rect2i(0, y + 1, 64, 1), Color(0.92, 0.92, 0.92))
+	img.fill_rect(Rect2i(28, 18, 24, 26), Color(0.97, 0.97, 0.97))
+	img.fill_rect(Rect2i(30, 20, 20, 22), Color(0.3, 0.36, 0.42))
+	img.fill_rect(Rect2i(39, 20, 2, 22), Color(0.97, 0.97, 0.97))
+	img.fill_rect(Rect2i(30, 30, 20, 2), Color(0.97, 0.97, 0.97))
+	img.generate_mipmaps()
+	return ImageTexture.create_from_image(img)
+
+
+func _photo_color(x: float, z: float) -> Color:
+	if _photo == null:
+		return Color(0.5, 0.5, 0.5)
+	var w := _photo.get_width()
+	var px := clampi(int((x / _near_size + 0.5) * w), 1, w - 2)
+	var pz := clampi(int((z / _near_size + 0.5) * w), 1, w - 2)
+	var c := Color(0, 0, 0)
+	for dz in [-1, 0, 1]:
+		for dx in [-1, 0, 1]:
+			c += _photo.get_pixel(px + dx, pz + dz)
+	return c / 9.0
+
+
+## Rectángulo de área mínima que contiene el polígono: [centro, eje largo, mitad largo, mitad ancho].
+func _min_rect(poly: PackedVector2Array) -> Array:
+	var hull := Geometry2D.convex_hull(poly)
+	var best := []
+	var best_area := INF
+	for i in hull.size() - 1:
+		var e := (hull[i + 1] - hull[i])
+		if e.length() < 0.01:
+			continue
+		var u := e.normalized()
+		var v := Vector2(-u.y, u.x)
+		var u0 := INF
+		var u1 := -INF
+		var v0 := INF
+		var v1 := -INF
+		for q in hull:
+			u0 = minf(u0, q.dot(u))
+			u1 = maxf(u1, q.dot(u))
+			v0 = minf(v0, q.dot(v))
+			v1 = maxf(v1, q.dot(v))
+		var area := (u1 - u0) * (v1 - v0)
+		if area < best_area:
+			best_area = area
+			var c := u * (u0 + u1) / 2.0 + v * (v0 + v1) / 2.0
+			if u1 - u0 >= v1 - v0:
+				best = [c, u, (u1 - u0) / 2.0, (v1 - v0) / 2.0]
+			else:
+				best = [c, v, (v1 - v0) / 2.0, (u1 - u0) / 2.0]
+	return best
+
+
+func _poly_area(poly: PackedVector2Array) -> float:
+	var a := 0.0
+	for i in poly.size():
+		var p := poly[i]
+		var q := poly[(i + 1) % poly.size()]
+		a += p.x * q.y - q.x * p.y
+	return absf(a) / 2.0
+
+
+func _quad(st: SurfaceTool, v: Array, uv: Array, nrm: Vector3) -> void:
+	st.set_normal(nrm)
+	for i in [0, 1, 2, 0, 2, 3]:
+		st.set_uv(uv[i])
+		st.add_vertex(v[i])
+
+
+func _wall(st: SurfaceTool, a: Vector2, c: Vector2, base: float, top: float, u0: float, tile_w: float, tile_h: float) -> float:
+	var length := a.distance_to(c)
+	var u1 := u0 + length / tile_w
+	var vb := (top - base) / tile_h
+	var nrm := Vector3(c.y - a.y, 0.0, -(c.x - a.x)).normalized()
+	_quad(st, [Vector3(a.x, base, a.y), Vector3(c.x, base, c.y), Vector3(c.x, top, c.y), Vector3(a.x, top, a.y)],
+		[Vector2(u0, vb), Vector2(u1, vb), Vector2(u1, 0.0), Vector2(u0, 0.0)], nrm)
+	return u1
+
+
 func _build_buildings(list: Array) -> void:
-	var walls := SurfaceTool.new()
-	walls.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var house_walls := SurfaceTool.new()
+	house_walls.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var block_walls := SurfaceTool.new()
+	block_walls.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var roofs := SurfaceTool.new()
 	roofs.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var home2 := Vector2(home_local.x, home_local.z)
@@ -417,71 +636,108 @@ func _build_buildings(list: Array) -> void:
 				break
 		if near_home:
 			continue
-		if Geometry2D.is_polygon_clockwise(poly):
-			poly.reverse()
 		var lo := INF
 		var hi := -INF
+		var cen := Vector2.ZERO
 		for q in poly:
 			var g := _local_height(q.x, q.y)
 			lo = minf(lo, g)
 			hi = maxf(hi, g)
+			cen += q
+		cen /= poly.size()
 		if hi < 0.3:
 			continue  # sobre el agua (muelles, errores del mapa)
 		var base := lo - 0.5
-		var top := hi + float(b["h"])
+		var hgt := float(b["h"])
+		var area := _poly_area(poly)
 		var wall_col: Color = WALL_COLORS[int(b["c"]) % WALL_COLORS.size()]
-		var roof_col: Color = ROOF_COLORS[int(b["c"]) % ROOF_COLORS.size()]
-		var floors := maxf(1.0, roundf((top - hi) / 3.0))
-		var u := 0.0
-		for i in poly.size():
-			var a := poly[i]
-			var c := poly[(i + 1) % poly.size()]
-			var len := a.distance_to(c)
-			var nrm := Vector3(c.y - a.y, 0.0, -(c.x - a.x)).normalized()
-			var u2 := u + len / 4.0
-			var v0 := Vector3(a.x, base, a.y)
-			var v1 := Vector3(c.x, base, c.y)
-			var v2 := Vector3(c.x, top, c.y)
-			var v3 := Vector3(a.x, top, a.y)
-			var vb := (top - base) / (top - hi) * floors
-			walls.set_color(wall_col)
-			walls.set_normal(nrm)
-			for pair in [[v0, Vector2(u, vb)], [v2, Vector2(u2, 0.0)], [v1, Vector2(u2, vb)],
-					[v0, Vector2(u, vb)], [v3, Vector2(u, 0.0)], [v2, Vector2(u2, 0.0)]]:
-				walls.set_uv(pair[1])
-				walls.add_vertex(pair[0])
-			u = u2
-		var tris := Geometry2D.triangulate_polygon(poly)
-		roofs.set_color(roof_col)
-		roofs.set_normal(Vector3.UP)
-		for t in range(0, tris.size(), 3):
-			for j in [0, 2, 1]:
-				var q := poly[tris[t + j]]
-				roofs.add_vertex(Vector3(q.x, top, q.y))
-	var wall_mat := StandardMaterial3D.new()
-	wall_mat.vertex_color_use_as_albedo = true
-	wall_mat.vertex_color_is_srgb = true
-	wall_mat.albedo_texture = _wall_texture()
-	wall_mat.roughness = 0.85
-	wall_mat.cull_mode = BaseMaterial3D.CULL_DISABLED  # paredes visibles por los dos lados
-	var roof_mat := StandardMaterial3D.new()
-	roof_mat.vertex_color_use_as_albedo = true
-	roof_mat.vertex_color_is_srgb = true
-	roof_mat.roughness = 0.7
-	roof_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	var wall_mesh := walls.commit()
-	var roof_mesh := roofs.commit()
-	for pair in [[wall_mesh, wall_mat], [roof_mesh, roof_mat]]:
+		# Techo: el color que muestra la foto satelital en ese lugar, acercado a colores de techo reales
+		var pc := _photo_color(cen.x, cen.y)
+		var roof_col: Color = pc.lerp(ROOF_COLORS[int(b["c"]) % ROOF_COLORS.size()], 0.45)
+		roof_col.v = clampf(roof_col.v, 0.32, 0.72)
+
+		var rect := _min_rect(poly) if area < 300.0 and hgt <= 9.0 else []
+		if not rect.is_empty() and area / (4.0 * float(rect[2]) * float(rect[3])) > 0.65 and float(rect[3]) > 1.5:
+			# Casa con techo a dos aguas sobre su rectángulo
+			var c: Vector2 = rect[0]
+			var u: Vector2 = rect[1]
+			var v := Vector2(-u.y, u.x)
+			var hu: float = rect[2]
+			var hv: float = rect[3]
+			var rise := hv * ROOF_PITCH
+			var eave := maxf(hi + 2.5, hi + hgt - rise)
+			var ridge := eave + rise
+			var k := [c - u * hu - v * hv, c + u * hu - v * hv, c + u * hu + v * hv, c - u * hu + v * hv]
+			house_walls.set_color(wall_col)
+			var uu := 0.25
+			for i in 4:
+				uu = _wall(house_walls, k[i], k[(i + 1) % 4], base, eave, uu, 3.5, 2.6)
+			# Frontones (triángulos) en los lados cortos, con la parte de la textura sin ventana
+			for side in [[k[1], k[2]], [k[3], k[0]]]:
+				var a2: Vector2 = side[0]
+				var b2: Vector2 = side[1]
+				var m := (a2 + b2) / 2.0
+				var nrm := Vector3(b2.y - a2.y, 0.0, -(b2.x - a2.x)).normalized()
+				house_walls.set_normal(nrm)
+				for pt in [[a2, eave, 0.0], [m, ridge, 0.12], [b2, eave, 0.24]]:
+					house_walls.set_uv(Vector2(float(pt[2]), (ridge - float(pt[1])) / 2.6))
+					house_walls.add_vertex(Vector3(pt[0].x, float(pt[1]), pt[0].y))
+			# Las dos aguas, con alero de 35 cm
+			var oh := 0.35
+			var r0 := c - u * (hu + oh)
+			var r1 := c + u * (hu + oh)
+			roofs.set_color(roof_col)
+			for sgn in [-1.0, 1.0]:
+				var e0: Vector2 = r0 + v * (hv + oh) * sgn
+				var e1: Vector2 = r1 + v * (hv + oh) * sgn
+				var ey := eave - oh * ROOF_PITCH
+				var nrm := (Vector3(v.x * sgn, 0.0, v.y * sgn) * ROOF_PITCH + Vector3.UP).normalized()
+				roofs.set_color(roof_col if sgn > 0 else roof_col.darkened(0.06))
+				_quad(roofs, [Vector3(r0.x, ridge, r0.y), Vector3(r1.x, ridge, r1.y), Vector3(e1.x, ey, e1.y), Vector3(e0.x, ey, e0.y)],
+					[Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO], nrm)
+		else:
+			# Edificio de techo plano: departamentos, galpones, locales
+			if Geometry2D.is_polygon_clockwise(poly):
+				poly.reverse()
+			var top := hi + hgt
+			var st := block_walls if hgt > 7.0 else house_walls
+			st.set_color(wall_col if hgt <= 7.0 else wall_col.lerp(Color(0.85, 0.85, 0.83), 0.4))
+			var uu := 0.0
+			for i in poly.size():
+				if st == block_walls:
+					uu = _wall(st, poly[i], poly[(i + 1) % poly.size()], base, top, uu, 4.0, 3.0)
+				else:
+					uu = _wall(st, poly[i], poly[(i + 1) % poly.size()], base, top, uu + 0.25, 3.5, 2.6)
+			var tris := Geometry2D.triangulate_polygon(poly)
+			roofs.set_color(roof_col.lerp(Color(0.5, 0.5, 0.5), 0.4))
+			roofs.set_normal(Vector3.UP)
+			for t in range(0, tris.size(), 3):
+				for j in [0, 2, 1]:
+					var q := poly[tris[t + j]]
+					roofs.set_uv(Vector2.ZERO)
+					roofs.add_vertex(Vector3(q.x, top, q.y))
+
+	var meshes := []
+	for item in [[house_walls, _house_texture()], [block_walls, _block_texture()], [roofs, null]]:
+		var mat := StandardMaterial3D.new()
+		mat.vertex_color_use_as_albedo = true
+		mat.vertex_color_is_srgb = true
+		mat.roughness = 0.85
+		mat.cull_mode = BaseMaterial3D.CULL_DISABLED  # paredes visibles por los dos lados
+		if item[1] != null:
+			mat.albedo_texture = item[1]
+		var mesh: ArrayMesh = (item[0] as SurfaceTool).commit()
+		if mesh.get_surface_count() == 0:
+			continue
 		var mi := MeshInstance3D.new()
-		mi.mesh = pair[0]
-		mi.material_override = pair[1]
+		mi.mesh = mesh
+		mi.material_override = mat
 		add_child(mi)
+		meshes.append(mesh)
 	# Choques con los edificios
 	var body := StaticBody3D.new()
 	add_child(body)
-	for m: ArrayMesh in [wall_mesh, roof_mesh]:
-		if m.get_surface_count() == 0:
-			continue
+	for m: ArrayMesh in meshes:
 		var cs := CollisionShape3D.new()
 		cs.shape = m.create_trimesh_shape()
 		body.add_child(cs)
@@ -550,8 +806,13 @@ func _build_trees() -> void:
 				g[3].append(Transform3D(rot.scaled(Vector3(w, h * 0.8, w)), pos + Vector3(0, h * 0.55, 0)))
 				g[4].append(Color(0.1, 0.22 + _rng.randf() * 0.06, 0.12))
 			else:
-				g[1].append(Transform3D(rot.scaled(Vector3(w * 1.2, h * 0.35, w * 1.2)), pos + Vector3(0, h * 0.68, 0)))
-				g[2].append(Color(0.14 + _rng.randf() * 0.08, 0.3 + _rng.randf() * 0.1, 0.13))
+				# Copa en dos partes irregulares, como un árbol nativo
+				var gc := Color(0.13 + _rng.randf() * 0.08, 0.27 + _rng.randf() * 0.1, 0.11)
+				g[1].append(Transform3D(rot.scaled(Vector3(w * 1.15, h * 0.3, w)), pos + Vector3(0, h * 0.62, 0)))
+				g[2].append(gc)
+				var off := rot * Vector3(w * 0.45, 0, w * 0.2)
+				g[1].append(Transform3D(rot.scaled(Vector3(w * 0.8, h * 0.24, w * 0.8)), pos + off + Vector3(0, h * 0.8, 0)))
+				g[2].append(gc.lightened(0.08))
 			shapes[key].append(Transform3D(Basis().scaled(Vector3(w / 1.4 * 0.8, h, w / 1.4 * 0.8)), pos + Vector3(0, h * 0.5, 0)))
 
 	for key: Vector2i in groups:
