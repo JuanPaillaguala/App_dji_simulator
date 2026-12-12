@@ -7,6 +7,7 @@ const Hud := preload("res://scripts/hud.gd")
 const Menu := preload("res://scripts/menu.gd")
 const Updater := preload("res://scripts/updater.gd")
 const World := preload("res://scripts/world.gd")
+const RealWorld := preload("res://scripts/real_world.gd")
 const Training := preload("res://scripts/training.gd")
 const Audio := preload("res://scripts/audio.gd")
 
@@ -14,6 +15,8 @@ const HOME := Vector3(0, 0, 0)
 const CAMERA_NAMES: Array[String] = ["dron", "detrás", "piloto"]
 
 var world: Node3D
+## "parque" (el escenario inventado, con las pruebas) o un lugar real de Puerto Montt.
+var scene_id := "parque"
 var input_mgr: Node
 var drone: CharacterBody3D
 var hud: CanvasLayer
@@ -39,7 +42,12 @@ const PILOT_POS := Vector3(0, 1.7, 5.0)
 
 
 func _ready() -> void:
-	world = World.new()
+	scene_id = Menu.saved_scene()
+	if scene_id == "parque":
+		world = World.new()
+	else:
+		world = RealWorld.new()
+		world.set("scene_id", scene_id)
 	add_child(world)
 
 	input_mgr = InputManager.new()
@@ -53,6 +61,7 @@ func _ready() -> void:
 	training = Training.new()
 	training.set("world", world)
 	training.set("drone", drone)
+	training.set("build_tracks", scene_id == "parque")
 	add_child(training)
 	audio = Audio.new()
 	audio.set("drone", drone)
@@ -89,9 +98,16 @@ func _ready() -> void:
 	training.connect("message", func(text: String, secs: float) -> void: hud.call("show_message", text, secs))
 	training.connect("sound", func(s: String) -> void: audio.call("play", s))
 	var comp: Control = hud.get("compass")
-	comp.set("pond", World.POND)
-	comp.set("pond_radius", World.POND_RADIUS)
-	comp.set("road_x", World.ROAD_X)
+	if scene_id == "parque":
+		comp.set("pond", World.POND)
+		comp.set("pond_radius", World.POND_RADIUS)
+		comp.set("road_x", World.ROAD_X)
+	else:
+		comp.set("road_x", 100000.0)  # el minimapa del Parque no aplica aquí
+		# Se ven los volcanes a 50 km: las cámaras tienen que mirar lejos
+		for cam: Camera3D in [chase_cam, pilot_cam, drone.get("fpv_camera")]:
+			cam.far = 60000.0
+		pilot_cam.global_position.y = float(world.call("height_at", PILOT_POS.x, PILOT_POS.z)) + 1.7
 	hud.connect("mode_pressed", func() -> void:
 		hud.call("set_mode", drone.call("next_mode"))
 		audio.call("play", "notice"))
@@ -118,6 +134,9 @@ func _ready() -> void:
 	menu.set("drone", drone)
 	menu.set("training", training)
 	menu.set("audio", audio)
+	menu.set("scene_id", scene_id)
+	if scene_id != "parque":
+		menu.set("credits", str(world.get("credits")))
 	add_child(menu)
 	hud.connect("menu_pressed", func() -> void: menu.call("open"))
 	menu.connect("exercise_chosen", _start_exercise)
@@ -126,7 +145,10 @@ func _ready() -> void:
 	updater.call("check", false)
 
 	_set_camera(0)
-	hud.call("show_message", "Espera la señal GPS y mantén pulsado Despegar", 4.0)
+	if scene_id == "parque":
+		hud.call("show_message", "Espera la señal GPS y mantén pulsado Despegar", 4.0)
+	else:
+		hud.call("show_message", "Puerto Montt: %s. Espera la señal GPS y despega" % str(world.get("title")), 5.0)
 
 
 func _set_camera(i: int) -> void:
@@ -157,6 +179,9 @@ func _reset() -> void:
 
 
 func _start_exercise(ex: String) -> void:
+	if scene_id != "parque":
+		hud.call("show_message", "Las pruebas están en el escenario Parque (Menú → Escenario)", 4.0)
+		return
 	training.call("start", ex)
 	_reset()
 	hud.call("show_message", str(Training.HELP[ex]), 5.0)

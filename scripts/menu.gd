@@ -4,6 +4,9 @@ extends CanvasLayer
 
 signal exercise_chosen(exercise: String)
 
+const SCENE_FILE := "user://escenario.cfg"
+const SCENES := [["parque", "Parque (pruebas)"], ["costanera", "Costanera"], ["pelluco", "Pelluco"], ["valle_volcanes", "Valle Volcanes"]]
+
 const Training := preload("res://scripts/training.gd")
 
 var input_src: Node
@@ -11,6 +14,9 @@ var updater: Node
 var drone: Node
 var training: Node
 var audio: Node
+## Escenario abierto ahora ("parque" o uno real de Puerto Montt).
+var scene_id := "parque"
+var credits := ""
 var _exercise_buttons := {}
 var _records: Label
 var _sound_box: CheckBox
@@ -62,7 +68,29 @@ func _ready() -> void:
 
 	_label("Menú", 38, box)
 
+	# Escenario
+	_label("Escenario", 30, box)
+	_label("El Parque tiene las pruebas de vuelo. Costanera, Pelluco y Valle Volcanes son lugares reales de Puerto Montt, con el relieve, la foto satelital y las casas y calles de los mapas abiertos.", 20, box, true)
+	var sc_row := HFlowContainer.new()
+	sc_row.add_theme_constant_override("h_separation", 12)
+	sc_row.add_theme_constant_override("v_separation", 12)
+	box.add_child(sc_row)
+	var sc_group := ButtonGroup.new()
+	for sc: Array in SCENES:
+		var sb := _button(str(sc[1]), sc_row)
+		sb.toggle_mode = true
+		sb.button_group = sc_group
+		sb.button_pressed = sc[0] == scene_id
+		sb.custom_minimum_size = Vector2(240, 68)
+		var sid: String = sc[0]
+		sb.pressed.connect(func() -> void: _change_scene(sid))
+	if credits != "":
+		_label(credits, 16, box, true)
+
+
 	# Pruebas de vuelo
+	if scene_id != "parque":
+		_label("Pruebas de vuelo: están en el escenario Parque.", 22, box, true)
 	_label("Pruebas de vuelo", 30, box)
 	_label("Elige una prueba: el dron vuelve al punto de despegue y el tiempo corre desde que despegas. La columna verde y la «O» del indicador marcan el siguiente objetivo.", 20, box, true)
 	var ex_row := HFlowContainer.new()
@@ -202,6 +230,28 @@ func _button(text: String, parent: Control) -> Button:
 	b.add_theme_font_size_override("font_size", 24)
 	parent.add_child(b)
 	return b
+
+
+static func saved_scene() -> String:
+	var cfg := ConfigFile.new()
+	if cfg.load(SCENE_FILE) != OK:
+		return "parque"
+	var sid := str(cfg.get_value("escenario", "id", "parque"))
+	for sc: Array in SCENES:
+		if sc[0] == sid:
+			return sid
+	return "parque"
+
+
+func _change_scene(sid: String) -> void:
+	if sid == scene_id:
+		close_menu()
+		return
+	var cfg := ConfigFile.new()
+	cfg.set_value("escenario", "id", sid)
+	cfg.save(SCENE_FILE)
+	get_tree().paused = false
+	get_tree().reload_current_scene()
 
 
 func open() -> void:

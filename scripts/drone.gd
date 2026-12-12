@@ -48,7 +48,7 @@ var flying := false
 var auto_action := ""
 var battery := 100.0
 var gps_sats := 0.0
-var wind_level := 0
+var wind_level := 1  # viento suave por defecto (se guarda la elección del Menú)
 var wind := Vector3.ZERO
 var at_max_altitude := false
 var _home := Vector3.ZERO
@@ -84,6 +84,9 @@ var _ray: RayCast3D
 
 
 func _ready() -> void:
+	var cfg := ConfigFile.new()
+	if cfg.load("user://viento.cfg") == OK:
+		wind_level = clampi(int(cfg.get_value("viento", "nivel", 1)), 0, WIND_SPEEDS.size() - 1)
 	_build_model()
 	var shape := CollisionShape3D.new()
 	var box := BoxShape3D.new()
@@ -194,6 +197,9 @@ func wind_speed() -> float:
 func set_wind_level(level: int) -> void:
 	wind_level = clampi(level, 0, WIND_SPEEDS.size() - 1)
 	_warned_wind = false
+	var cfg := ConfigFile.new()
+	cfg.set_value("viento", "nivel", wind_level)
+	cfg.save("user://viento.cfg")
 
 
 func start_rth() -> void:
