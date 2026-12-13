@@ -168,6 +168,7 @@ func _process(delta: float) -> void:
 		rc = _poll_rc(delta)
 	else:
 		rc_active = false
+		rc_active_prev = false  # al volver al RC, el suavizado parte de los valores nuevos
 		rc_status = "Desactivado en el menú"
 	if rc_active:
 		# Modo 2: izquierda = gas (ly) y giro (lx); derecha = avance (ry) y lateral (rx)

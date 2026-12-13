@@ -35,10 +35,13 @@ public final class Rcn1cAoaReader {
     private final UsbManager manager;
     private final Listener listener;
     private volatile boolean running;
+    private final Object lifeLock = new Object();   // abrir/cerrar (nunca se tiene durante una escritura)
+    private final Object writeLock = new Object();  // escrituras al control
     private ParcelFileDescriptor pfd;
     private Thread rxThread;
     private Thread txThread;
-    private FileOutputStream out;
+    private volatile FileOutputStream out;
+    private boolean stoppedReported;
     private int seq = 0x3500;
     // Diagnóstico: qué llega desde el control
     private long bytesIn = 0;
@@ -56,17 +59,21 @@ public final class Rcn1cAoaReader {
         return running;
     }
 
-    public synchronized boolean start(UsbAccessory accessory) {
-        if (running) return true;
-        pfd = manager.openAccessory(accessory);
-        if (pfd == null) {
-            listener.onStatus("No se pudo abrir el control (¿está abierta DJI Fly? ciérrala)");
-            return false;
+    public boolean start(UsbAccessory accessory) {
+        final FileInputStream in;
+        synchronized (lifeLock) {
+            if (running) return true;
+            pfd = manager.openAccessory(accessory);
+            if (pfd == null) {
+                listener.onStatus("No se pudo abrir el control (¿está abierta DJI Fly? ciérrala)");
+                return false;
+            }
+            FileDescriptor fd = pfd.getFileDescriptor();
+            in = new FileInputStream(fd);
+            out = new FileOutputStream(fd);
+            stoppedReported = false;
+            running = true;
         }
-        FileDescriptor fd = pfd.getFileDescriptor();
-        final FileInputStream in = new FileInputStream(fd);
-        out = new FileOutputStream(fd);
-        running = true;
         listener.onStatus("RC-N1C conectado (modo accesorio)");
         rxThread = new Thread(() -> rxLoop(in), "rcn1c-aoa-rx");
         txThread = new Thread(this::txLoop, "rcn1c-aoa-tx");
@@ -75,13 +82,29 @@ public final class Rcn1cAoaReader {
         return true;
     }
 
-    public synchronized void stop() {
+    /** Detiene la lectura sin esperar a que termine una escritura trabada. */
+    public void stop() {
         running = false;
-        try {
-            if (pfd != null) pfd.close();
-        } catch (IOException ignored) {
+        closeFd();
+        Thread rx = rxThread, tx = txThread;
+        if (rx != null) rx.interrupt();
+        if (tx != null) tx.interrupt();
+    }
+
+    /** Cierra el canal USB (se puede llamar varias veces). Así el control se puede volver a abrir. */
+    private void closeFd() {
+        ParcelFileDescriptor p;
+        synchronized (lifeLock) {
+            p = pfd;
+            pfd = null;
+            out = null;
         }
-        pfd = null;
+        if (p != null) {
+            try {
+                p.close();
+            } catch (IOException ignored) {
+            }
+        }
     }
 
     // ---------- Recepción ----------
@@ -115,7 +138,13 @@ public final class Rcn1cAoaReader {
             reason = t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage();
         } finally {
             running = false;
-            listener.onStopped(reason);
+            closeFd();
+            boolean report;
+            synchronized (lifeLock) {
+                report = !stoppedReported;
+                stoppedReported = true;
+            }
+            if (report) listener.onStopped(reason);
         }
     }
 
@@ -137,7 +166,7 @@ public final class Rcn1cAoaReader {
             }
             int end = j + 8 + (int) bodyLen;
             if (end > len) break;  // bloque incompleto: esperar más datos
-            if (ch == CH_DUML) handleDuml(b, j + 8, (int) bodyLen);
+            if (ch == CH_DUML) handleDumlBlock(b, j + 8, (int) bodyLen);
             j = end;
             int pad = (BLOCK - (j % BLOCK)) % BLOCK;
             // El relleno puede no haber llegado todavía; si es cero, se salta
@@ -148,12 +177,22 @@ public final class Rcn1cAoaReader {
         return j;
     }
 
-    private void handleDuml(byte[] b, int off, int len) {
-        if (len < 13 || (b[off] & 0xFF) != 0x55) return;
+    /** Un bloque puede traer varios mensajes DUML seguidos: se leen todos. */
+    private void handleDumlBlock(byte[] b, int off, int len) {
+        int p = off, end = off + len;
+        while (end - p >= 13) {
+            int n = handleDuml(b, p, end - p);
+            p += n > 0 ? n : 1;  // si el mensaje no es válido, buscar el siguiente 0x55
+        }
+    }
+
+    /** Decodifica un mensaje DUML; devuelve su largo, o 0 si no es válido. */
+    private int handleDuml(byte[] b, int off, int len) {
+        if (len < 13 || (b[off] & 0xFF) != 0x55) return 0;
         int n = ((b[off + 1] & 0xFF) | ((b[off + 2] & 0xFF) << 8)) & 0x3FF;
-        if (n > len || n < 13) return;
-        if (Duml.crc8(b, off, 3) != (b[off + 3] & 0xFF)) return;
-        if (Duml.crc16(b, off, n - 2) != u16(b, off + n - 2)) return;
+        if (n > len || n < 13) return 0;
+        if (Duml.crc8(b, off, 3) != (b[off + 3] & 0xFF)) return 0;
+        if (Duml.crc16(b, off, n - 2) != u16(b, off + n - 2)) return 0;
         int src = b[off + 4] & 0xFF;
         int dst = b[off + 5] & 0xFF;
         int frameSeq = u16(b, off + 6);
@@ -184,6 +223,7 @@ public final class Rcn1cAoaReader {
         if ((type & 0x60) != 0 && (type & 0x80) == 0) {
             send(Duml.build(dst, src, frameSeq, 0x80, set, id, new byte[]{0}));
         }
+        return n;
     }
 
     private void report() {
@@ -197,6 +237,9 @@ public final class Rcn1cAoaReader {
     // ---------- Envío ----------
 
     private void txLoop() {
+        // Activar el modo simulador (igual que el lector VCOM) para que conteste las consultas seguido
+        seq = (seq + 1) & 0xFFFF;
+        send(Duml.build(0x0a, 0x06, seq, 0x40, 0x06, 0x24, new byte[]{1}));
         while (running) {
             seq = (seq + 1) & 0xFFFF;
             send(Duml.build(0x0a, 0x06, seq, 0x40, 0x06, 0x01, new byte[0]));
@@ -208,8 +251,8 @@ public final class Rcn1cAoaReader {
         }
     }
 
-    private synchronized void send(byte[] frame) {
-        if (!running || out == null) return;
+    private void send(byte[] frame) {
+        if (!running) return;
         int total = 8 + frame.length;
         int padded = total + (BLOCK - total % BLOCK) % BLOCK;
         byte[] w = new byte[padded];
@@ -220,10 +263,14 @@ public final class Rcn1cAoaReader {
         w[4] = (byte) frame.length;
         w[5] = (byte) (frame.length >> 8);
         System.arraycopy(frame, 0, w, 8, frame.length);
-        try {
-            out.write(w);
-        } catch (IOException e) {
-            running = false;
+        synchronized (writeLock) {
+            FileOutputStream o = out;
+            if (o == null) return;
+            try {
+                o.write(w);
+            } catch (IOException e) {
+                stop();  // cierra el canal; el hilo de lectura avisa la desconexión
+            }
         }
     }
 

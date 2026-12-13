@@ -3,7 +3,9 @@ package com.juanp.rcn1c;
 import android.app.Activity;
 import android.app.PendingIntent;
 import android.content.Context;
+import android.content.BroadcastReceiver;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.hardware.usb.UsbAccessory;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbInterface;
@@ -19,23 +21,89 @@ import org.godotengine.godot.plugin.UsedByGodot;
  * Plugin de Godot que lee el control DJI RC-N1C conectado por USB-C (OTG).
  * Desde GDScript: Engine.get_singleton("Rcn1c").
  */
-public class Rcn1cPlugin extends GodotPlugin implements Rcn1cUsbReader.Listener, Rcn1cAoaReader.Listener {
+public class Rcn1cPlugin extends GodotPlugin {
     private static final String ACTION_USB_PERMISSION = "com.juanp.rcn1c.USB_PERMISSION";
 
-    private Rcn1cUsbReader reader;
-    private Rcn1cAoaReader aoa;
+    private volatile Rcn1cUsbReader reader;
+    private volatile Rcn1cAoaReader aoa;
     private volatile float[] state = new float[9];
     private volatile int lastButtons = 0x1000;
     private long rateWindowStart = 0L;
     private int rateCount = 0;
     private volatile float rate = 0f;
-    private int requestedAccessory = 0;
+    private volatile int requestedAccessory = 0;
     private volatile long lastFrameNs = 0L;
     private volatile String status = "Sin conectar";
-    private int requestedFor = -1;
+    private volatile int requestedFor = -1;
+    private BroadcastReceiver usbReceiver;
 
     public Rcn1cPlugin(Godot godot) {
         super(godot);
+    }
+
+    /** Al desconectar el control o responder el permiso, se puede volver a pedir. */
+    private void registerUsbReceiver() {
+        Activity activity = getActivity();
+        if (usbReceiver != null || activity == null) return;
+        usbReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                requestedAccessory = 0;
+                requestedFor = -1;
+            }
+        };
+        IntentFilter filter = new IntentFilter();
+        filter.addAction(ACTION_USB_PERMISSION);
+        filter.addAction(UsbManager.ACTION_USB_ACCESSORY_DETACHED);
+        filter.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
+        try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                activity.registerReceiver(usbReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                activity.registerReceiver(usbReceiver, filter);
+            }
+        } catch (Throwable t) {
+            usbReceiver = null;
+        }
+    }
+
+    /** Escucha un lector concreto e ignora lo que avise un lector anterior que ya se reemplazó. */
+    private final class AoaListener implements Rcn1cAoaReader.Listener {
+        Rcn1cAoaReader self;
+
+        @Override
+        public void onStatus(String message) {
+            if (aoa == self) status = message;
+        }
+
+        @Override
+        public void onSticks(int lx, int ly, int rx, int ry, int wheel, int buttons) {
+            if (aoa == self) publish(lx, ly, rx, ry, wheel, buttons);
+        }
+
+        @Override
+        public void onStopped(String reason) {
+            if (aoa == self) status = "Desconectado: " + reason;
+        }
+    }
+
+    private final class UsbListener implements Rcn1cUsbReader.Listener {
+        Rcn1cUsbReader self;
+
+        @Override
+        public void onStatus(String message) {
+            if (reader == self) status = message;
+        }
+
+        @Override
+        public void onFrame(Rcn1cUsbReader.Frame f) {
+            if (reader == self) publish(f.rawLx, f.rawLy, f.rawRx, f.rawRy, f.rawCamera, f.buttonMask);
+        }
+
+        @Override
+        public void onStopped(String reason) {
+            if (reader == self) status = "Desconectado: " + reason;
+        }
     }
 
     @Override
@@ -57,6 +125,7 @@ public class Rcn1cPlugin extends GodotPlugin implements Rcn1cUsbReader.Listener,
                 status = "USB no disponible";
                 return "error";
             }
+            registerUsbReceiver();
             if ((reader != null && reader.isRunning()) || (aoa != null && aoa.isRunning())) return "running";
             UsbDevice device = Rcn1cUsbReader.findDji(manager);
             if (device == null) {
@@ -83,7 +152,11 @@ public class Rcn1cPlugin extends GodotPlugin implements Rcn1cUsbReader.Listener,
                 }
                 return "permission";
             }
-            reader = new Rcn1cUsbReader(manager, this);
+            if (reader != null) reader.stop();
+            UsbListener l = new UsbListener();
+            reader = new Rcn1cUsbReader(manager, l);
+            l.self = reader;
+            resetRate();
             return reader.start(device) ? "started" : "error";
         } catch (Throwable t) {
             status = "Error: " + t;
@@ -108,7 +181,11 @@ public class Rcn1cPlugin extends GodotPlugin implements Rcn1cUsbReader.Listener,
             }
             return "permission";
         }
-        aoa = new Rcn1cAoaReader(manager, this);
+        if (aoa != null) aoa.stop();
+        AoaListener l = new AoaListener();
+        aoa = new Rcn1cAoaReader(manager, l);
+        l.self = aoa;
+        resetRate();
         return aoa.start(accessory) ? "started" : "error";
     }
 
@@ -180,7 +257,13 @@ public class Rcn1cPlugin extends GodotPlugin implements Rcn1cUsbReader.Listener,
         return s;
     }
 
-    private void publish(int lx, int ly, int rx, int ry, int wheel, int buttons) {
+    private synchronized void resetRate() {
+        rateCount = 0;
+        rateWindowStart = System.nanoTime();
+        rate = 0f;
+    }
+
+    private synchronized void publish(int lx, int ly, int rx, int ry, int wheel, int buttons) {
         if (buttons < 0) buttons = lastButtons;  // la respuesta a la consulta no trae botones
         lastButtons = buttons;
         float[] s = new float[9];
@@ -202,34 +285,22 @@ public class Rcn1cPlugin extends GodotPlugin implements Rcn1cUsbReader.Listener,
         }
     }
 
-    @Override
-    public void onSticks(int lx, int ly, int rx, int ry, int wheel, int buttons) {
-        publish(lx, ly, rx, ry, wheel, buttons);
-    }
-
     private static float norm(int raw) {
         float v = (raw - Rcn1cUsbReader.RAW_CENTER) / 660f;
         return Math.max(-1f, Math.min(1f, v));
     }
 
     @Override
-    public void onStatus(String message) {
-        status = message;
-    }
-
-    @Override
-    public void onFrame(Rcn1cUsbReader.Frame f) {
-        publish(f.rawLx, f.rawLy, f.rawRx, f.rawRy, f.rawCamera, f.buttonMask);
-    }
-
-    @Override
-    public void onStopped(String reason) {
-        status = "Desconectado: " + reason;
-    }
-
-    @Override
     public void onMainDestroy() {
         if (reader != null) reader.stop();
         if (aoa != null) aoa.stop();
+        Activity activity = getActivity();
+        if (usbReceiver != null && activity != null) {
+            try {
+                activity.unregisterReceiver(usbReceiver);
+            } catch (Throwable ignored) {
+            }
+        }
+        usbReceiver = null;
     }
 }

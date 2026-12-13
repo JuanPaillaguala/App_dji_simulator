@@ -1,9 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-feature android:name="android.hardware.usb.host" android:required="false"/>
+    <uses-feature android:name="android.hardware.usb.accessory" android:required="false"/>
     <application>
         <meta-data
             android:name="org.godotengine.plugin.v2.Rcn1c"
             android:value="com.juanp.rcn1c.Rcn1cPlugin"/>
+        <!-- Se suma a la actividad de Godot: Android ofrece esta app al conectar el control
+             y le da el permiso del accesorio sin preguntar de nuevo. -->
+        <activity android:name="com.godot.game.GodotApp">
+            <intent-filter>
+                <action android:name="android.hardware.usb.action.USB_ACCESSORY_ATTACHED"/>
+            </intent-filter>
+            <meta-data
+                android:name="android.hardware.usb.action.USB_ACCESSORY_ATTACHED"
+                android:resource="@xml/rcn1c_accessory_filter"/>
+        </activity>
     </application>
 </manifest>
