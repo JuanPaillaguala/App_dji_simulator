@@ -288,7 +288,11 @@ func _process(_delta: float) -> void:
 	if not visible:
 		return
 	var on: bool = input_src.get("rc_active")
-	_rc_status.text = "RC-N1C: " + ("conectado · " if on else "") + str(input_src.get("rc_status"))
+	var st := str(input_src.get("rc_status"))
+	if st.begins_with("RC-N1C"):
+		_rc_status.text = st
+	else:
+		_rc_status.text = "RC-N1C: " + ("conectado · " if on and not st.contains("conectado") else "") + st
 	var v: Array = input_src.get("rc_values")
 	if on and v.size() >= 5:
 		_rc_values.text = "Gas %+.2f   Giro %+.2f   Avance %+.2f   Lateral %+.2f   Rueda %+.2f" % [
