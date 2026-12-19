@@ -52,10 +52,17 @@ jobs:
           rm -rf templates *.zip *.tpz
 
       - name: Configurar Android en Godot
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
         run: |
           set -e
-          # Llave fija: así cada versión nueva se instala encima de la anterior
-          cp android-keystore/debug.keystore "$HOME/debug.keystore"
+          # Llave fija (guardada en los secrets del repo, no en el código):
+          # así cada versión nueva se instala encima de la anterior.
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ]; then
+            echo "::error::Faltan los secrets KEYSTORE_BASE64 y KEYSTORE_PASSWORD"; exit 1
+          fi
+          echo "$KEYSTORE_BASE64" | base64 -d > "$HOME/debug.keystore"
           # Número de versión dentro de la app (igual al de la Release)
           sed -i "s/const VERSION := \"dev\"/const VERSION := \"0.1.${{ github.run_number }}\"/" scripts/version.gd
           sed -i "s/^version\/code=.*/version\/code=${{ github.run_number }}/; s/^version\/name=.*/version\/name=\"0.1.${{ github.run_number }}\"/" export_presets.cfg
@@ -68,17 +75,16 @@ jobs:
           export/android/android_sdk_path = "$ANDROID_SDK_ROOT"
           export/android/java_sdk_path = "$JAVA_HOME"
           export/android/debug_keystore = "$HOME/debug.keystore"
-          export/android/debug_keystore_user = "androiddebugkey"
-          export/android/debug_keystore_pass = "android"
+          export/android/debug_keystore_user = "simuladormini"
+          export/android/debug_keystore_pass = "$KEYSTORE_PASSWORD"
           CFG
           sed -i 's/^ *//' "$HOME/.config/godot/editor_settings-4.4.tres"
-          cat "$HOME/.config/godot/editor_settings-4.4.tres"
 
       - name: Importar y exportar el APK
         env:
           GODOT_ANDROID_KEYSTORE_DEBUG_PATH: /home/runner/debug.keystore
-          GODOT_ANDROID_KEYSTORE_DEBUG_USER: androiddebugkey
-          GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD: android
+          GODOT_ANDROID_KEYSTORE_DEBUG_USER: simuladormini
+          GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
         run: |
           set -e
           mkdir -p build
