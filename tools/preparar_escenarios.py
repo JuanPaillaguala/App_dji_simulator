@@ -111,6 +111,13 @@ def foto(lat0, lon0, size, px, urban=None):
     return bio.getvalue()
 
 
+# Correcciones a mano donde Overture se equivoca, revisadas con noticias de 2026
+ALTURA_FIJA = {"Mall Paseo Costanera": 22.0}  # el mapa le da 20 pisos a todo el mall; tiene unos 5
+# Hitos que no están bien en el mapa: la torre del Mall Paseo Costanera (30 pisos, unos 130 m,
+# obra gruesa detenida desde 2019 y retomada en 2026) se para sobre la ampliación del mall
+HITOS = [{"tipo": "torre_obra", "sobre": "Ampliación Mall Costanera", "ancho": 30.0, "fondo": 26.0, "alto": 128.0}]
+
+
 def overture(theme, typ, cols, bb):
     fs = pfs.S3FileSystem(anonymous=True, region="us-west-2")
     d = ds.dataset(f"{OVERTURE}/theme={theme}/type={typ}/", filesystem=fs, format="parquet")
@@ -123,7 +130,7 @@ def main(out_root):
     # Datos vectoriales para toda la zona de una vez
     all_bb = (-72.98, -41.51, -72.86, -41.43)
     print("Edificios…", flush=True)
-    edificios = overture("buildings", "building", ["geometry", "height", "num_floors", "subtype", "class"], all_bb)
+    edificios = overture("buildings", "building", ["geometry", "height", "num_floors", "subtype", "class", "names"], all_bb)
     print(len(edificios), "edificios")
     print("Calles…", flush=True)
     calles = overture("transportation", "segment", ["geometry", "subtype", "class"], all_bb)
@@ -177,13 +184,21 @@ def main(out_root):
             import shapely
             return shapely.transform(g, lambda c: np.column_stack(to_local(c[:, 0], c[:, 1], lat0, lon0)))
         bl = []
+        hitos = []
         for b in edificios:
             g = local_geom(wkb.loads(b["geometry"]))
             if not g.intersects(zona):
                 continue
             g = g.intersection(zona)
             polys = list(g.geoms) if isinstance(g, MultiPolygon) else [g]
+            nombre = (b["names"] or {}).get("primary") or ""
             hgt = b["height"] or ((b["num_floors"] or 0) * 3.0) or float(rng.choice([4.5, 5.5, 6.5, 7.5]))
+            hgt = ALTURA_FIJA.get(nombre, hgt)
+            for hi in HITOS:
+                if hi["sobre"] == nombre:
+                    c = g.centroid
+                    hitos.append({"tipo": hi["tipo"], "x": round(c.x, 1), "z": round(c.y, 1),
+                                  "ancho": hi["ancho"], "fondo": hi["fondo"], "alto": hi["alto"]})
             for p in polys:
                 if not isinstance(p, Polygon) or p.area < 12:
                     continue
@@ -210,7 +225,7 @@ def main(out_root):
         meta = {"nombre": e["nombre"], "lat": lat0, "lon": lon0, "casa": e["casa"],
                 "cerca": {"tam": NEAR, "n": n}, "suelo": {"n": lc_n},
                 "lejos": {"tam": FAR, "n": fn},
-                "edificios": bl, "calles": rl,
+                "edificios": bl, "calles": rl, "hitos": hitos,
                 "creditos": "Relieve: Copernicus DEM. Suelo: ESA WorldCover. Foto: Copernicus Sentinel-2 (2026). Edificios y calles: Overture Maps / © colaboradores de OpenStreetMap."}
         with open(os.path.join(out, "datos.json"), "w") as f:
             json.dump(meta, f, separators=(",", ":"))
