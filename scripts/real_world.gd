@@ -696,12 +696,13 @@ func _build_shore_rocks() -> void:
 					continue
 				var b := a + Vector2(d) * _near_step
 				var side := Vector2(-d.y, d.x)
-				for k in 7:
-					var p := a.lerp(b, _rng.randf_range(0.15, 0.6)) + side * _rng.randf_range(-0.5, 0.5) * _near_step
+				# Banda continua de piedras desde el borde del paseo hasta el agua (como en las fotos del Minvu)
+				for k in 22:
+					var p := a.lerp(b, _rng.randf_range(0.2, 0.75)) + side * _rng.randf_range(-0.55, 0.55) * _near_step
 					if p.distance_to(home2) < 10.0:
 						continue
 					var y := _local_height(p.x, p.y)
-					var s := _rng.randf_range(0.9, 2.0)
+					var s := _rng.randf_range(0.8, 1.7)
 					var basis := Basis.from_euler(Vector3(_rng.randf_range(-0.4, 0.4), _rng.randf() * TAU, _rng.randf_range(-0.4, 0.4)))
 					basis = basis.scaled(Vector3(s * _rng.randf_range(0.8, 1.4), s * _rng.randf_range(0.6, 1.0), s))
 					transforms.append(Transform3D(basis, Vector3(p.x, maxf(y, -1.0) - 0.15 * s, p.y)))
