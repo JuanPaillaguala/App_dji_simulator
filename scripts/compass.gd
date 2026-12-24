@@ -8,6 +8,9 @@ var map_mode := false
 var pond := Vector3.ZERO
 var pond_radius := 0.0
 var road_x := 0.0
+## Siguiente objetivo de la prueba de vuelo (vector desde el dron).
+var has_target := false
+var target := Vector3.ZERO
 
 var _heading := 0.0
 var _home := Vector3.ZERO
@@ -80,7 +83,10 @@ func _draw_attitude(c: Vector2, r: float) -> void:
 		var col := Color(1, 0.35, 0.3) if item[0] == "N" else Color(1, 1, 1, 0.8)
 		draw_string(font, p + Vector2(-7, 7), str(item[0]), HORIZONTAL_ALIGNMENT_LEFT, -1, 19, col)
 
-	for item: Array in [[_pilot, "P", Color(0.6, 0.9, 1.0)], [_home, "H", Color(1, 0.7, 0.1)]]:
+	var marks: Array = [[_pilot, "P", Color(0.6, 0.9, 1.0)], [_home, "H", Color(1, 0.7, 0.1)]]
+	if has_target:
+		marks.append([target, "O", Color(0.3, 1.0, 0.45)])
+	for item: Array in marks:
 		var v: Vector3 = item[0]
 		var flat := Vector2(v.x, v.z)
 		var dist := flat.length()
@@ -112,6 +118,11 @@ func _draw_map(c: Vector2, r: float) -> void:
 	if pp.distance_to(c) > r - 12.0:
 		pp = c + (pp - c).normalized() * (r - 12.0)
 	_marker(pp, "P", Color(0.6, 0.9, 1.0))
+	if has_target:
+		var tp := c + Vector2(target.x, target.z)
+		if tp.distance_to(c) > r - 12.0:
+			tp = c + (tp - c).normalized() * (r - 12.0)
+		_marker(tp, "O", Color(0.3, 1.0, 0.45))
 	draw_string(ThemeDB.fallback_font, c + Vector2(-7, -r + 22), "N", HORIZONTAL_ALIGNMENT_LEFT, -1, 19, Color(1, 0.35, 0.3))
 	# El dron gira en el mapa según su rumbo
 	var fwd := Vector2(-sin(_heading), -cos(_heading))

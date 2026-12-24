@@ -31,6 +31,8 @@ var _gps_lbl: Label
 var _signal_lbl: Label
 var _battery_lbl: Label
 var _telemetry: Label
+var _task_panel: PanelContainer
+var _task: Label
 var _message: Label
 var _takeoff_btn: Button
 var _rth_btn: Button
@@ -157,6 +159,18 @@ func _ready() -> void:
 	root.add_child(tele)
 	_telemetry = _label("", 26, tele)
 
+	# Prueba de vuelo en curso, bajo la barra superior
+	_task_panel = PanelContainer.new()
+	_task_panel.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	_task_panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_task_panel.offset_top = 74
+	_task_panel.add_theme_stylebox_override("panel", _panel_style(0.5))
+	_task_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_task_panel.visible = false
+	root.add_child(_task_panel)
+	_task = _label("", 22, _task_panel)
+	_task.add_theme_color_override("font_color", Color(0.75, 1.0, 0.8))
+
 	# Palancas táctiles (Modo 2)
 	left_stick = _stick(root, true)
 	right_stick = _stick(root, false)
@@ -167,7 +181,7 @@ func _ready() -> void:
 	_message = Label.new()
 	_message.set_anchors_preset(Control.PRESET_CENTER_TOP)
 	_message.grow_horizontal = Control.GROW_DIRECTION_BOTH
-	_message.offset_top = 110
+	_message.offset_top = 130
 	_message.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_message.add_theme_font_size_override("font_size", 38)
 	_message.add_theme_color_override("font_outline_color", Color.BLACK)
@@ -280,6 +294,15 @@ func set_status(text: String, warn: bool, gps: int, battery: float, time_left: f
 
 func set_nav(heading: float, home_offset: Vector3, pilot_offset: Vector3, pitch: float, roll: float) -> void:
 	compass.call("set_nav", heading, home_offset, pilot_offset, pitch, roll)
+
+
+## Prueba de vuelo: texto de progreso y objetivo para el indicador (vector desde el dron).
+func set_task(text: String, has_target: bool, target_offset: Vector3) -> void:
+	_task_panel.visible = text != ""
+	if _task.text != text:
+		_task.text = text
+	compass.set("has_target", has_target)
+	compass.set("target", target_offset)
 
 
 func set_flying(on: bool) -> void:
